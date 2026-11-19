@@ -74,3 +74,5 @@ npm run build
 npm run tauri dev
 npm run tauri build
 ```
+
+本机打包安装时，打包完成后需将 `.app` 覆盖安装到 `/Applications/gulei-ops.app` 并删除 `src-tauri/target/release/bundle/` 临时产物，完整步骤见 [gulei-ops-verify](.claude/skills/gulei-ops-verify/SKILL.md)。

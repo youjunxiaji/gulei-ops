@@ -41,3 +41,5 @@ description: "在 gulei-ops 中编写或运行 Rust 单元测试、前端类型�
 1. 打包前依次通过 `npm run typecheck`、`npm run build`、`cargo test`、`cargo clippy --all-targets -- -D warnings`。
 2. 在项目根目录执行 `npm run tauri build`，产物位于 `src-tauri/target/release/bundle/macos/` 与 `src-tauri/target/release/bundle/dmg/`。
 3. 确认应用图标（`src-tauri/icons/`）与内置字体（`src/assets/fonts/`）已随打包生效。
+4. 使用 `rm -rf /Applications/gulei-ops.app && ditto src-tauri/target/release/bundle/macos/gulei-ops.app /Applications/gulei-ops.app` 覆盖安装到本机 `/Applications/` 目录。
+5. 确认 `/Applications/gulei-ops.app/Contents/MacOS` 完好后，删除临时产物目录 `src-tauri/target/release/bundle/`（保留 `target/release/` 编译缓存），避免 Spotlight 与清理工具重复扫描。
