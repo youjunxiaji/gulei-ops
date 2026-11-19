@@ -1,0 +1,26 @@
+# 实时监控与工作区存储
+
+## 关键文件路径
+
+- 实时监控采集与解析：`src-tauri/src/monitor.rs`
+- 工作区配置存储：`src-tauri/src/workspace_store.rs`
+- 前端监控与图表组件：`src/components/MonitorPane.vue`、`src/components/SparklineChart.vue`
+
+## 免 Agent 实时状态采集
+
+- 监控复用当前工作区主机的 `SshPool` 连接，每次采样开启一个轻量 `exec` 通道执行合并单行命令，一次往返采集全部原始数据：
+    - `/proc/stat` 首行：与上一次采样计算差值，得出实时 CPU 使用率百分比；
+    - `/proc/loadavg`：解析 1M / 5M / 15M 系统负载；
+    - `/proc/meminfo`：优先取 `MemTotal` 与 `MemAvailable`，旧内核缺失 `MemAvailable` 时自动回退为 `MemFree + Buffers + Cached`；
+    - `df -P -B1 -x tmpfs -x devtmpfs -x squashfs -x overlay`（不兼容时回退 `df -P -k` 并换算字节）：按挂载点去重，并将 `/` 排序置顶；
+    - `/proc/net/dev` + `/sys/class/net/*/operstate`：过滤 `lo`，结合前后两次收发字节差与时间差计算实时下行/上行速率，`UP` 网卡优先排序。
+- 首次连接执行间隔 200ms 的快速双采样，使面板首帧即展示真实 CPU 使用率与网卡吞吐速率，避免首帧全 0。
+- `MonitorSnapshot` 对 `load1m`、`load5m`、`load15m` 显式标注 `#[serde(rename = "...")]`，避免 serde 对下划线加数字的默认转换与前端类型不一致。
+- 通过命令通道支持 `refresh_monitor`（立即采样）、`set_monitor_paused`（暂停/恢复）与 `stop_monitor`（立即中止 Tokio 任务并释放 SSH 连接引用）。
+- 仅在前端保留最近 45 个点（默认 2s 间隔约 90s 窗口）的滚动内存序列，不写任何历史时序数据库。
+
+## `workspaces.json` 持久化
+
+- 存储路径为 Tauri `app_config_dir` 下的 `workspaces.json`（macOS 位于 `~/Library/Application Support/com.gulei.ops/workspaces.json`），文件根结构为 `WorkspaceConfig[]` JSON 数组。
+- `WorkspaceStore` 使用互斥锁保护并发读写，序列化采用 4 空格缩进的 `PrettyFormatter`，先写同目录 `workspaces.json.tmp` 再 `rename` 原子替换，防止异常退出损坏配置。
+- 新增工作区或新增面板传入空 `id` 时自动分配 UUID v4；`update_panel_ratios` 仅接受有限正数比例；`touch` 更新 `lastUsedAt` 毫秒时间戳并返回更新后的工作区对象。
