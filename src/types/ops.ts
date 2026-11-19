@@ -1,0 +1,88 @@
+export enum PanelType {
+    Terminal = 'terminal',
+    Monitor = 'monitor',
+}
+
+export enum ConnectionStatus {
+    Idle = 'idle',
+    Connecting = 'connecting',
+    Connected = 'connected',
+    Disconnected = 'disconnected',
+    Error = 'error',
+    PassphraseRequired = 'passphrase_required',
+}
+
+export enum ErrorCode {
+    PassphraseRequired = 'PASSPHRASE_REQUIRED',
+    AuthFailed = 'AUTH_FAILED',
+    ConnectFailed = 'CONNECT_FAILED',
+    HostNotFound = 'HOST_NOT_FOUND',
+    ChannelError = 'CHANNEL_ERROR',
+}
+
+export interface SshHostConfig {
+    alias: string;
+    hostname: string;
+    user: string;
+    port: number;
+    identityFile: string | null;
+    identitiesOnly: boolean;
+}
+
+export interface PanelConfig {
+    id: string;
+    type: PanelType;
+    title: string;
+    ratio: number;
+    startupDir: string;
+    startupCmd: string;
+    refreshIntervalMs: number;
+}
+
+export interface WorkspaceConfig {
+    id: string;
+    name: string;
+    hostAlias: string;
+    lastUsedAt: number;
+    panels: PanelConfig[];
+}
+
+export interface DiskMetric {
+    mountPoint: string;
+    filesystem: string;
+    usedBytes: number;
+    totalBytes: number;
+    usagePercent: number;
+}
+
+export interface NetworkMetric {
+    name: string;
+    operState: string;
+    rxBytesPerSec: number;
+    txBytesPerSec: number;
+}
+
+export interface MonitorSnapshot {
+    timestampMs: number;
+    cpuUsagePercent: number;
+    load1m: number;
+    load5m: number;
+    load15m: number;
+    memUsedBytes: number;
+    memTotalBytes: number;
+    memUsagePercent: number;
+    disks: DiskMetric[];
+    networks: NetworkMetric[];
+}
+
+export type TerminalEvent =
+    | { event: 'connected'; data: { sessionId: string } }
+    | { event: 'output'; data: { dataBase64: string } }
+    | { event: 'closed'; data: { reason: string } }
+    | { event: 'error'; data: { code: string; message: string } };
+
+export type MonitorEvent =
+    | { event: 'connected'; data: { monitorId: string } }
+    | { event: 'snapshot'; data: MonitorSnapshot }
+    | { event: 'error'; data: { code: string; message: string } }
+    | { event: 'stopped'; data: { reason: string } };

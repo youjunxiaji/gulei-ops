@@ -1,0 +1,1032 @@
+use crate::ssh_pool::{PooledSession, SshAppError, SshPool, CODE_CHANNEL_ERROR};
+use russh::ChannelMsg;
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tauri::ipc::Channel as TauriChannel;
+use tokio::sync::mpsc;
+use uuid::Uuid;
+
+const DEFAULT_INTERVAL_MS: u64 = 2000;
+const MIN_INTERVAL_MS: u64 = 500;
+const INITIAL_SAMPLE_GAP: Duration = Duration::from_millis(200);
+const EXEC_TIMEOUT: Duration = Duration::from_secs(10);
+const MAX_CONSECUTIVE_ERRORS: u32 = 3;
+
+const METRICS_COMMAND: &str = r#"printf '===STAT===\n'; head -n 1 /proc/stat; printf '===LOAD===\n'; cat /proc/loadavg; printf '===MEM===\n'; cat /proc/meminfo; printf '===DISK===\n'; df -P -B1 -x tmpfs -x devtmpfs -x squashfs -x overlay 2>/dev/null || df -P -k; printf '===NET===\n'; cat /proc/net/dev; printf '===STATE===\n'; for d in /sys/class/net/*; do [ -e "$d" ] && printf '%s %s\n' "${d##*/}" "$(cat "$d/operstate" 2>/dev/null || echo unknown)"; done"#;
+
+// 单个磁盘挂载点使用指标。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiskMetric {
+    pub mount_point: String,
+    pub filesystem: String,
+    pub used_bytes: u64,
+    pub total_bytes: u64,
+    pub usage_percent: f64,
+}
+
+// 单个网络接口实时吞吐与链路状态指标。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NetworkMetric {
+    pub name: String,
+    pub oper_state: String,
+    pub rx_bytes_per_sec: f64,
+    pub tx_bytes_per_sec: f64,
+}
+
+// 单次 Linux 资源采集快照。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MonitorSnapshot {
+    pub timestamp_ms: u64,
+    pub cpu_usage_percent: f64,
+    #[serde(rename = "load1m")]
+    pub load_1m: f64,
+    #[serde(rename = "load5m")]
+    pub load_5m: f64,
+    #[serde(rename = "load15m")]
+    pub load_15m: f64,
+    pub mem_used_bytes: u64,
+    pub mem_total_bytes: u64,
+    pub mem_usage_percent: f64,
+    pub disks: Vec<DiskMetric>,
+    pub networks: Vec<NetworkMetric>,
+}
+
+// 推送给前端监控面板的实时事件。
+#[derive(Clone, Serialize)]
+#[serde(
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    tag = "event",
+    content = "data"
+)]
+pub enum MonitorEvent {
+    Connected { monitor_id: String },
+    Snapshot(MonitorSnapshot),
+    Error { code: String, message: String },
+    Stopped { reason: String },
+}
+
+enum MonitorCommand {
+    Refresh,
+    SetPaused(bool),
+    Stop,
+}
+
+#[derive(Debug, Default, Clone)]
+pub struct PrevMetricsState {
+    cpu: Option<CpuSample>,
+    net: HashMap<String, (u64, u64)>,
+    timestamp_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct CpuSample {
+    total: u64,
+    idle: u64,
+}
+
+// 管理所有活跃监控采集任务的控制通道。
+pub struct MonitorManager {
+    monitors: Arc<Mutex<HashMap<String, mpsc::UnboundedSender<MonitorCommand>>>>,
+}
+
+impl Default for MonitorManager {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl MonitorManager {
+    pub fn new() -> Self {
+        Self {
+            monitors: Arc::new(Mutex::new(HashMap::new())),
+        }
+    }
+
+    // 启动指定主机的定时资源监控采集任务。
+    pub async fn start(
+        &self,
+        ssh_pool: Arc<SshPool>,
+        host_alias: String,
+        interval_ms: Option<u64>,
+        passphrase: Option<String>,
+        on_event: TauriChannel<MonitorEvent>,
+    ) -> Result<String, String> {
+        let pooled = match ssh_pool.acquire(&host_alias, passphrase.as_deref()).await {
+            Ok(session) => session,
+            Err(err) => {
+                let _ = on_event.send(MonitorEvent::Error {
+                    code: err.code.to_string(),
+                    message: err.message.clone(),
+                });
+                return Err(err.to_string());
+            }
+        };
+
+        let monitor_id = Uuid::new_v4().to_string();
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel::<MonitorCommand>();
+        if let Ok(mut guard) = self.monitors.lock() {
+            guard.insert(monitor_id.clone(), cmd_tx);
+        }
+
+        let _ = on_event.send(MonitorEvent::Connected {
+            monitor_id: monitor_id.clone(),
+        });
+
+        let poll_interval = Duration::from_millis(
+            interval_ms
+                .unwrap_or(DEFAULT_INTERVAL_MS)
+                .max(MIN_INTERVAL_MS),
+        );
+        let monitors_ref = Arc::clone(&self.monitors);
+        let task_monitor_id = monitor_id.clone();
+
+        tokio::spawn(async move {
+            let mut prev_state = PrevMetricsState::default();
+            let mut paused = false;
+            let mut consecutive_errors = 0u32;
+            let mut transport_broken = false;
+            let mut stop_reason = "监控采集已停止".to_string();
+            let mut active_session = pooled;
+
+            // 首次连接连续采样两次（间隔 200ms），使首帧快照即展示真实 CPU 与网卡速率。
+            let baseline_ok = match collect_with_retry(&ssh_pool, &mut active_session, passphrase.as_deref()).await {
+                Ok(raw) => {
+                    let ts = now_epoch_ms();
+                    let _ = parse_metrics_output(&raw, ts, &mut prev_state);
+                    true
+                }
+                Err(err) => {
+                    consecutive_errors += 1;
+                    let _ = on_event.send(MonitorEvent::Error {
+                        code: err.code.to_string(),
+                        message: err.message,
+                    });
+                    if active_session.handle.is_closed() {
+                        transport_broken = true;
+                        stop_reason = "SSH 连接已断开".to_string();
+                    }
+                    false
+                }
+            };
+
+            if !transport_broken && baseline_ok {
+                let mut stopped_during_warmup = false;
+                let warmup_sleep = tokio::time::sleep(INITIAL_SAMPLE_GAP);
+                tokio::pin!(warmup_sleep);
+
+                loop {
+                    tokio::select! {
+                        () = &mut warmup_sleep => break,
+                        cmd = cmd_rx.recv() => {
+                            match cmd {
+                                Some(MonitorCommand::Stop) | None => {
+                                    stopped_during_warmup = true;
+                                    break;
+                                }
+                                Some(MonitorCommand::SetPaused(flag)) => {
+                                    paused = flag;
+                                }
+                                Some(MonitorCommand::Refresh) => {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if stopped_during_warmup {
+                    cleanup_monitor(
+                        &monitors_ref,
+                        &task_monitor_id,
+                        &on_event,
+                        stop_reason,
+                        &ssh_pool,
+                        &active_session,
+                        transport_broken,
+                    )
+                    .await;
+                    return;
+                }
+
+                if let Err(reason) = sample_and_emit(
+                    &ssh_pool,
+                    &mut active_session,
+                    passphrase.as_deref(),
+                    &mut prev_state,
+                    &on_event,
+                    &mut consecutive_errors,
+                    &mut transport_broken,
+                )
+                .await
+                {
+                    stop_reason = reason;
+                    cleanup_monitor(
+                        &monitors_ref,
+                        &task_monitor_id,
+                        &on_event,
+                        stop_reason,
+                        &ssh_pool,
+                        &active_session,
+                        transport_broken,
+                    )
+                    .await;
+                    return;
+                }
+            }
+
+            if transport_broken {
+                cleanup_monitor(
+                    &monitors_ref,
+                    &task_monitor_id,
+                    &on_event,
+                    stop_reason,
+                    &ssh_pool,
+                    &active_session,
+                    transport_broken,
+                )
+                .await;
+                return;
+            }
+
+            // 主轮询循环，支持手动刷新、暂停恢复与立即停止。
+            loop {
+                let mut should_sample = false;
+
+                if paused {
+                    match cmd_rx.recv().await {
+                        Some(MonitorCommand::Refresh) => {
+                            should_sample = true;
+                        }
+                        Some(MonitorCommand::SetPaused(flag)) => {
+                            paused = flag;
+                            if !paused {
+                                should_sample = true;
+                            }
+                        }
+                        Some(MonitorCommand::Stop) | None => {
+                            break;
+                        }
+                    }
+                } else {
+                    let tick = tokio::time::sleep(poll_interval);
+                    tokio::pin!(tick);
+                    tokio::select! {
+                        () = &mut tick => {
+                            should_sample = true;
+                        }
+                        cmd = cmd_rx.recv() => {
+                            match cmd {
+                                Some(MonitorCommand::Refresh) => {
+                                    should_sample = true;
+                                }
+                                Some(MonitorCommand::SetPaused(flag)) => {
+                                    paused = flag;
+                                }
+                                Some(MonitorCommand::Stop) | None => {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if should_sample {
+                    if let Err(reason) = sample_and_emit(
+                        &ssh_pool,
+                        &mut active_session,
+                        passphrase.as_deref(),
+                        &mut prev_state,
+                        &on_event,
+                        &mut consecutive_errors,
+                        &mut transport_broken,
+                    )
+                    .await
+                    {
+                        stop_reason = reason;
+                        break;
+                    }
+                }
+            }
+
+            cleanup_monitor(
+                &monitors_ref,
+                &task_monitor_id,
+                &on_event,
+                stop_reason,
+                &ssh_pool,
+                &active_session,
+                transport_broken,
+            )
+            .await;
+        });
+
+        Ok(monitor_id)
+    }
+
+    // 触发指定监控面板立即采集一次快照。
+    pub fn refresh(&self, monitor_id: &str) -> Result<(), String> {
+        let sender = self
+            .monitors
+            .lock()
+            .map_err(|_| "监控会话表锁异常".to_string())?
+            .get(monitor_id)
+            .cloned()
+            .ok_or_else(|| format!("{CODE_CHANNEL_ERROR}: 监控会话不存在或已停止"))?;
+
+        sender
+            .send(MonitorCommand::Refresh)
+            .map_err(|_| format!("{CODE_CHANNEL_ERROR}: 监控控制通道已关闭"))
+    }
+
+    // 暂停或恢复指定监控面板的周期轮询。
+    pub fn set_paused(&self, monitor_id: &str, paused: bool) -> Result<(), String> {
+        let sender = self
+            .monitors
+            .lock()
+            .map_err(|_| "监控会话表锁异常".to_string())?
+            .get(monitor_id)
+            .cloned()
+            .ok_or_else(|| format!("{CODE_CHANNEL_ERROR}: 监控会话不存在或已停止"))?;
+
+        sender
+            .send(MonitorCommand::SetPaused(paused))
+            .map_err(|_| format!("{CODE_CHANNEL_ERROR}: 监控控制通道已关闭"))
+    }
+
+    // 停止指定监控面板的采集任务。
+    pub fn stop(&self, monitor_id: &str) -> Result<(), String> {
+        let sender = self
+            .monitors
+            .lock()
+            .map_err(|_| "监控会话表锁异常".to_string())?
+            .remove(monitor_id);
+
+        if let Some(tx) = sender {
+            let _ = tx.send(MonitorCommand::Stop);
+        }
+        Ok(())
+    }
+
+    // 停止所有活跃监控任务。
+    pub fn stop_all(&self) {
+        let senders: Vec<_> = match self.monitors.lock() {
+            Ok(mut guard) => guard.drain().map(|(_, tx)| tx).collect(),
+            Err(_) => return,
+        };
+        for tx in senders {
+            let _ = tx.send(MonitorCommand::Stop);
+        }
+    }
+}
+
+async fn cleanup_monitor(
+    monitors_ref: &Arc<Mutex<HashMap<String, mpsc::UnboundedSender<MonitorCommand>>>>,
+    monitor_id: &str,
+    on_event: &TauriChannel<MonitorEvent>,
+    reason: String,
+    ssh_pool: &SshPool,
+    pooled: &PooledSession,
+    transport_broken: bool,
+) {
+    if let Ok(mut guard) = monitors_ref.lock() {
+        guard.remove(monitor_id);
+    }
+    let _ = on_event.send(MonitorEvent::Stopped { reason });
+
+    if transport_broken || pooled.handle.is_closed() {
+        ssh_pool.invalidate(&pooled.host_alias, pooled.handle_id).await;
+    } else {
+        ssh_pool.release(&pooled.host_alias, pooled.handle_id).await;
+    }
+}
+
+async fn sample_and_emit(
+    ssh_pool: &SshPool,
+    pooled: &mut PooledSession,
+    passphrase: Option<&str>,
+    prev_state: &mut PrevMetricsState,
+    on_event: &TauriChannel<MonitorEvent>,
+    consecutive_errors: &mut u32,
+    transport_broken: &mut bool,
+) -> Result<(), String> {
+    match collect_with_retry(ssh_pool, pooled, passphrase).await {
+        Ok(raw) => {
+            let ts = now_epoch_ms();
+            match parse_metrics_output(&raw, ts, prev_state) {
+                Ok(snapshot) => {
+                    *consecutive_errors = 0;
+                    let _ = on_event.send(MonitorEvent::Snapshot(snapshot));
+                    Ok(())
+                }
+                Err(parse_err) => {
+                    *consecutive_errors += 1;
+                    let _ = on_event.send(MonitorEvent::Error {
+                        code: CODE_CHANNEL_ERROR.to_string(),
+                        message: format!("解析监控指标失败: {parse_err}"),
+                    });
+                    if *consecutive_errors >= MAX_CONSECUTIVE_ERRORS {
+                        Err("连续多次解析远程指标失败".to_string())
+                    } else {
+                        Ok(())
+                    }
+                }
+            }
+        }
+        Err(err) => {
+            *consecutive_errors += 1;
+            let _ = on_event.send(MonitorEvent::Error {
+                code: err.code.to_string(),
+                message: err.message.clone(),
+            });
+            if pooled.handle.is_closed() {
+                *transport_broken = true;
+                return Err("SSH 连接已断开".to_string());
+            }
+            if *consecutive_errors >= MAX_CONSECUTIVE_ERRORS {
+                Err(format!("连续采集失败: {}", err.message))
+            } else {
+                Ok(())
+            }
+        }
+    }
+}
+
+// 执行远程单次合并命令；当首次使用复用连接失败时自动淘汰重连一次。
+async fn collect_with_retry(
+    ssh_pool: &SshPool,
+    pooled: &mut PooledSession,
+    passphrase: Option<&str>,
+) -> Result<String, SshAppError> {
+    match exec_metrics_command(&pooled.handle).await {
+        Ok(output) => {
+            pooled.reused = false;
+            Ok(output)
+        }
+        Err(first_err) if pooled.reused => {
+            ssh_pool.invalidate(&pooled.host_alias, pooled.handle_id).await;
+            let fresh = ssh_pool.acquire(&pooled.host_alias, passphrase).await?;
+            *pooled = fresh;
+            exec_metrics_command(&pooled.handle).await.map_err(|_| first_err)
+        }
+        Err(err) => Err(err),
+    }
+}
+
+async fn exec_metrics_command(
+    handle: &russh::client::Handle<crate::ssh_pool::SshClientHandler>,
+) -> Result<String, SshAppError> {
+    tokio::time::timeout(EXEC_TIMEOUT, async {
+        let mut channel = handle
+            .channel_open_session()
+            .await
+            .map_err(|err| SshAppError::channel_error(format!("打开监控通道失败: {err}")))?;
+        channel
+            .exec(true, METRICS_COMMAND)
+            .await
+            .map_err(|err| SshAppError::channel_error(format!("执行监控采集命令失败: {err}")))?;
+
+        let mut stdout = Vec::new();
+        while let Some(msg) = channel.wait().await {
+            match msg {
+                ChannelMsg::Data { data } => stdout.extend_from_slice(&data),
+                ChannelMsg::Eof | ChannelMsg::Close => break,
+                _ => {}
+            }
+        }
+        let _ = channel.close().await;
+        Ok(String::from_utf8_lossy(&stdout).into_owned())
+    })
+    .await
+    .map_err(|_| SshAppError::channel_error("远程监控采集超时"))?
+}
+
+// 解析合并采集命令的标准输出，并结合上一次采样计算 CPU 使用率与网卡吞吐速率。
+pub fn parse_metrics_output(
+    output: &str,
+    timestamp_ms: u64,
+    prev: &mut PrevMetricsState,
+) -> Result<MonitorSnapshot, String> {
+    let sections = split_sections(output);
+
+    let cpu_sample = parse_cpu_stat(sections.get("STAT").copied().unwrap_or(""))?;
+    let cpu_usage_percent = match prev.cpu {
+        Some(prev_cpu) => compute_cpu_percent(prev_cpu, cpu_sample),
+        None => 0.0,
+    };
+
+    let (load_1m, load_5m, load_15m) =
+        parse_loadavg(sections.get("LOAD").copied().unwrap_or(""))?;
+
+    let (mem_used_bytes, mem_total_bytes, mem_usage_percent) =
+        parse_meminfo(sections.get("MEM").copied().unwrap_or(""))?;
+
+    let disks = parse_disks(sections.get("DISK").copied().unwrap_or(""));
+
+    let states = parse_net_states(sections.get("STATE").copied().unwrap_or(""));
+    let current_net = parse_net_dev(sections.get("NET").copied().unwrap_or(""));
+
+    let elapsed_secs = prev
+        .timestamp_ms
+        .and_then(|prev_ts| timestamp_ms.checked_sub(prev_ts))
+        .filter(|&delta| delta > 0)
+        .map(|delta| delta as f64 / 1000.0);
+
+    let mut networks: Vec<NetworkMetric> = current_net
+        .iter()
+        .map(|(name, &(curr_rx, curr_tx))| {
+            let (rx_bytes_per_sec, tx_bytes_per_sec) = match (prev.net.get(name), elapsed_secs) {
+                (Some(&(prev_rx, prev_tx)), Some(secs)) => (
+                    curr_rx.saturating_sub(prev_rx) as f64 / secs,
+                    curr_tx.saturating_sub(prev_tx) as f64 / secs,
+                ),
+                _ => (0.0, 0.0),
+            };
+            let oper_state = states
+                .get(name)
+                .cloned()
+                .unwrap_or_else(|| "UNKNOWN".to_string());
+            NetworkMetric {
+                name: name.clone(),
+                oper_state,
+                rx_bytes_per_sec,
+                tx_bytes_per_sec,
+            }
+        })
+        .collect();
+
+    networks.sort_by(|a, b| {
+        let a_rank = if a.oper_state == "UP" { 0 } else { 1 };
+        let b_rank = if b.oper_state == "UP" { 0 } else { 1 };
+        a_rank.cmp(&b_rank).then_with(|| a.name.cmp(&b.name))
+    });
+
+    prev.cpu = Some(cpu_sample);
+    prev.net = current_net;
+    prev.timestamp_ms = Some(timestamp_ms);
+
+    Ok(MonitorSnapshot {
+        timestamp_ms,
+        cpu_usage_percent,
+        load_1m,
+        load_5m,
+        load_15m,
+        mem_used_bytes,
+        mem_total_bytes,
+        mem_usage_percent,
+        disks,
+        networks,
+    })
+}
+
+fn split_sections(output: &str) -> HashMap<&str, &str> {
+    let mut map = HashMap::new();
+    let mut current_key: Option<&str> = None;
+    let mut section_start = 0usize;
+    let mut offset = 0usize;
+
+    for line in output.split_inclusive('\n') {
+        let trimmed = line.trim();
+        if let Some(key) = trimmed
+            .strip_prefix("===")
+            .and_then(|rest| rest.strip_suffix("==="))
+        {
+            if let Some(prev_key) = current_key {
+                map.insert(prev_key, &output[section_start..offset]);
+            }
+            current_key = Some(key);
+            section_start = offset + line.len();
+        }
+        offset += line.len();
+    }
+
+    if let Some(prev_key) = current_key {
+        map.insert(prev_key, &output[section_start..]);
+    }
+    map
+}
+
+fn parse_cpu_stat(section: &str) -> Result<CpuSample, String> {
+    let line = section
+        .lines()
+        .map(str::trim)
+        .find(|line| line.starts_with("cpu"))
+        .ok_or_else(|| "缺少 /proc/stat CPU 行".to_string())?;
+
+    let values: Vec<u64> = line
+        .split_whitespace()
+        .skip(1)
+        .take(8)
+        .filter_map(|token| token.parse::<u64>().ok())
+        .collect();
+
+    if values.len() < 4 {
+        return Err("CPU 统计字段数量不足".to_string());
+    }
+
+    let idle = values.get(3).copied().unwrap_or(0) + values.get(4).copied().unwrap_or(0);
+    let total: u64 = values.iter().sum();
+    Ok(CpuSample { total, idle })
+}
+
+fn compute_cpu_percent(prev: CpuSample, curr: CpuSample) -> f64 {
+    let total_delta = curr.total.saturating_sub(prev.total);
+    if total_delta == 0 {
+        return 0.0;
+    }
+    let idle_delta = curr.idle.saturating_sub(prev.idle);
+    let busy_delta = total_delta.saturating_sub(idle_delta);
+    ((busy_delta as f64 / total_delta as f64) * 100.0).clamp(0.0, 100.0)
+}
+
+fn parse_loadavg(section: &str) -> Result<(f64, f64, f64), String> {
+    let line = section
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .ok_or_else(|| "缺少 /proc/loadavg 数据".to_string())?;
+
+    let mut parts = line.split_whitespace();
+    let load_1m = parts
+        .next()
+        .and_then(|v| v.parse::<f64>().ok())
+        .ok_or_else(|| "无法解析 1 分钟负载".to_string())?;
+    let load_5m = parts
+        .next()
+        .and_then(|v| v.parse::<f64>().ok())
+        .ok_or_else(|| "无法解析 5 分钟负载".to_string())?;
+    let load_15m = parts
+        .next()
+        .and_then(|v| v.parse::<f64>().ok())
+        .ok_or_else(|| "无法解析 15 分钟负载".to_string())?;
+
+    Ok((load_1m, load_5m, load_15m))
+}
+
+fn parse_meminfo(section: &str) -> Result<(u64, u64, f64), String> {
+    let mut map: HashMap<&str, u64> = HashMap::new();
+    for line in section.lines() {
+        let Some((key, rest)) = line.split_once(':') else {
+            continue;
+        };
+        if let Some(val) = rest
+            .split_whitespace()
+            .next()
+            .and_then(|token| token.parse::<u64>().ok())
+        {
+            map.insert(key.trim(), val);
+        }
+    }
+
+    let total_kb = *map
+        .get("MemTotal")
+        .ok_or_else(|| "缺少 /proc/meminfo MemTotal 字段".to_string())?;
+    let total_bytes = total_kb.saturating_mul(1024);
+
+    let available_kb = if let Some(&avail) = map.get("MemAvailable") {
+        avail
+    } else {
+        map.get("MemFree").copied().unwrap_or(0)
+            + map.get("Buffers").copied().unwrap_or(0)
+            + map.get("Cached").copied().unwrap_or(0)
+            + map.get("SReclaimable").copied().unwrap_or(0)
+    };
+    let available_bytes = available_kb.saturating_mul(1024);
+    let used_bytes = total_bytes.saturating_sub(available_bytes);
+    let usage_percent = if total_bytes > 0 {
+        ((used_bytes as f64 / total_bytes as f64) * 100.0).clamp(0.0, 100.0)
+    } else {
+        0.0
+    };
+
+    Ok((used_bytes, total_bytes, usage_percent))
+}
+
+fn parse_disks(section: &str) -> Vec<DiskMetric> {
+    let mut lines = section.lines().map(str::trim).filter(|line| !line.is_empty());
+    let Some(header) = lines.next() else {
+        return Vec::new();
+    };
+
+    let lower_header = header.to_ascii_lowercase();
+    let unit_multiplier: u64 =
+        if lower_header.contains("1024-blocks") || lower_header.contains("1k-blocks") {
+            1024
+        } else if lower_header.contains("512-blocks") {
+            512
+        } else {
+            1
+        };
+
+    let mut seen_mounts = HashSet::new();
+    let mut disks = Vec::new();
+
+    for line in lines {
+        let mut iter = line.split_whitespace();
+        let Some(filesystem) = iter.next() else {
+            continue;
+        };
+        let Some(total_raw) = iter.next().and_then(|v| v.parse::<u64>().ok()) else {
+            continue;
+        };
+        let Some(used_raw) = iter.next().and_then(|v| v.parse::<u64>().ok()) else {
+            continue;
+        };
+        // 跳过 Available 与 Capacity% 两列，剩余部分拼回挂载点（支持含空格路径）。
+        let Some(_avail) = iter.next() else {
+            continue;
+        };
+        let Some(_cap) = iter.next() else {
+            continue;
+        };
+        let mount_parts: Vec<&str> = iter.collect();
+        if mount_parts.is_empty() {
+            continue;
+        }
+        let mount_point = mount_parts.join(" ");
+
+        if is_ignored_filesystem(filesystem) || total_raw == 0 {
+            continue;
+        }
+        if !seen_mounts.insert(mount_point.clone()) {
+            continue;
+        }
+
+        let total_bytes = total_raw.saturating_mul(unit_multiplier);
+        let used_bytes = used_raw.saturating_mul(unit_multiplier);
+        let usage_percent = if total_bytes > 0 {
+            ((used_bytes as f64 / total_bytes as f64) * 100.0).clamp(0.0, 100.0)
+        } else {
+            0.0
+        };
+
+        disks.push(DiskMetric {
+            mount_point,
+            filesystem: filesystem.to_string(),
+            used_bytes,
+            total_bytes,
+            usage_percent,
+        });
+    }
+
+    disks.sort_by(|a, b| {
+        let a_root = if a.mount_point == "/" { 0 } else { 1 };
+        let b_root = if b.mount_point == "/" { 0 } else { 1 };
+        a_root
+            .cmp(&b_root)
+            .then_with(|| a.mount_point.cmp(&b.mount_point))
+    });
+    disks
+}
+
+fn is_ignored_filesystem(fs_name: &str) -> bool {
+    matches!(
+        fs_name,
+        "tmpfs" | "devtmpfs" | "squashfs" | "overlay" | "udev" | "none" | "efivarfs"
+    )
+}
+
+fn parse_net_dev(section: &str) -> HashMap<String, (u64, u64)> {
+    let mut map = HashMap::new();
+    for line in section.lines() {
+        let Some((iface, stats)) = line.split_once(':') else {
+            continue;
+        };
+        let name = iface.trim();
+        if name.is_empty() || name == "lo" {
+            continue;
+        }
+        let nums: Vec<u64> = stats
+            .split_whitespace()
+            .filter_map(|token| token.parse::<u64>().ok())
+            .collect();
+        if nums.len() >= 9 {
+            map.insert(name.to_string(), (nums[0], nums[8]));
+        }
+    }
+    map
+}
+
+fn parse_net_states(section: &str) -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    for line in section.lines() {
+        let mut parts = line.split_whitespace();
+        let Some(name) = parts.next() else {
+            continue;
+        };
+        let Some(state) = parts.next() else {
+            continue;
+        };
+        map.insert(name.to_string(), state.to_ascii_uppercase());
+    }
+    map
+}
+
+fn now_epoch_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|dur| dur.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SAMPLE_TICK_1: &str = r#"===STAT===
+cpu  1000 100 500 8000 400 0 0 0 0 0
+===LOAD===
+0.42 0.38 0.31 1/234 12345
+===MEM===
+MemTotal:       16384000 kB
+MemFree:         2000000 kB
+MemAvailable:    8192000 kB
+Buffers:          500000 kB
+Cached:          4000000 kB
+===DISK===
+Filesystem     1B-blocks        Used   Available Capacity Mounted on
+/dev/nvme0n1p2 500000000000 200000000000 300000000000 40% /data
+/dev/nvme0n1p1 100000000000 25000000000 75000000000 25% /
+/dev/nvme0n1p3 100000000000 50000000000 50000000000 50% /
+===NET===
+Inter-|   Receive                                                |  Transmit
+ face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed
+    lo: 1000000 100 0 0 0 0 0 0 1000000 100 0 0 0 0 0 0
+  eth0: 10000 10 0 0 0 0 0 0 20000 20 0 0 0 0 0 0
+  eth1: 5000 5 0 0 0 0 0 0 6000 6 0 0 0 0 0 0
+docker0: 1000 1 0 0 0 0 0 0 2000 2 0 0 0 0 0 0
+===STATE===
+eth0 up
+eth1 down
+docker0 up
+lo unknown
+"#;
+
+    const SAMPLE_TICK_2: &str = r#"===STAT===
+cpu  1300 100 700 8400 500 0 0 0 0 0
+===LOAD===
+0.85 0.50 0.35 2/240 12399
+===MEM===
+MemTotal:       16384000 kB
+MemFree:         2000000 kB
+MemAvailable:    4096000 kB
+===DISK===
+Filesystem     1B-blocks        Used   Available Capacity Mounted on
+/dev/nvme0n1p1 100000000000 25000000000 75000000000 25% /
+===NET===
+Inter-|   Receive                                                |  Transmit
+ face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed
+    lo: 2000000 200 0 0 0 0 0 0 2000000 200 0 0 0 0 0 0
+  eth0: 14000 14 0 0 0 0 0 0 28000 28 0 0 0 0 0 0
+  eth1: 5000 5 0 0 0 0 0 0 6000 6 0 0 0 0 0 0
+docker0: 3000 3 0 0 0 0 0 0 4000 4 0 0 0 0 0 0
+===STATE===
+eth0 up
+eth1 down
+docker0 up
+"#;
+
+    #[test]
+    fn parses_delta_cpu_memory_disks_and_network_rates() {
+        let mut prev = PrevMetricsState::default();
+
+        let snap1 = parse_metrics_output(SAMPLE_TICK_1, 1000, &mut prev).unwrap();
+        assert!((snap1.cpu_usage_percent - 0.0).abs() < f64::EPSILON);
+        assert!((snap1.load_1m - 0.42).abs() < 1e-6);
+        assert!((snap1.load_5m - 0.38).abs() < 1e-6);
+        assert!((snap1.load_15m - 0.31).abs() < 1e-6);
+        assert_eq!(snap1.mem_total_bytes, 16_384_000 * 1024);
+        assert_eq!(snap1.mem_used_bytes, 8_192_000 * 1024);
+        assert!((snap1.mem_usage_percent - 50.0).abs() < 1e-6);
+
+        // 磁盘应去重挂载点并将根目录 / 排在首位。
+        assert_eq!(snap1.disks.len(), 2);
+        assert_eq!(snap1.disks[0].mount_point, "/");
+        assert_eq!(snap1.disks[0].filesystem, "/dev/nvme0n1p1");
+        assert!((snap1.disks[0].usage_percent - 25.0).abs() < 1e-6);
+        assert_eq!(snap1.disks[1].mount_point, "/data");
+
+        // 网卡应过滤 lo，按 UP 优先再按名称排序。
+        assert_eq!(snap1.networks.len(), 3);
+        assert_eq!(snap1.networks[0].name, "docker0");
+        assert_eq!(snap1.networks[0].oper_state, "UP");
+        assert_eq!(snap1.networks[1].name, "eth0");
+        assert_eq!(snap1.networks[1].oper_state, "UP");
+        assert_eq!(snap1.networks[2].name, "eth1");
+        assert_eq!(snap1.networks[2].oper_state, "DOWN");
+
+        // 第二次采样间隔 2 秒：CPU total delta = 1000，idle delta = 500，使用率应为 50%。
+        let snap2 = parse_metrics_output(SAMPLE_TICK_2, 3000, &mut prev).unwrap();
+        assert!((snap2.cpu_usage_percent - 50.0).abs() < 1e-6);
+        assert!((snap2.mem_usage_percent - 75.0).abs() < 1e-6);
+
+        let eth0 = snap2
+            .networks
+            .iter()
+            .find(|item| item.name == "eth0")
+            .unwrap();
+        assert!((eth0.rx_bytes_per_sec - 2000.0).abs() < 1e-6);
+        assert!((eth0.tx_bytes_per_sec - 4000.0).abs() < 1e-6);
+
+        let docker0 = snap2
+            .networks
+            .iter()
+            .find(|item| item.name == "docker0")
+            .unwrap();
+        assert!((docker0.rx_bytes_per_sec - 1000.0).abs() < 1e-6);
+        assert!((docker0.tx_bytes_per_sec - 1000.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn falls_back_for_old_meminfo_and_df_k_units() {
+        let raw = r#"===STAT===
+cpu 100 0 100 800 0 0 0 0
+===LOAD===
+1.00 0.50 0.25 1/100 99
+===MEM===
+MemTotal:       1000 kB
+MemFree:         200 kB
+Buffers:         100 kB
+Cached:          300 kB
+SReclaimable:    100 kB
+===DISK===
+Filesystem     1024-blocks      Used Available Capacity Mounted on
+tmpfs              1000000      1000    999000       1% /run
+/dev/sda1          2000000    500000   1500000      25% /
+===NET===
+===STATE===
+"#;
+
+        let mut prev = PrevMetricsState::default();
+        let snap = parse_metrics_output(raw, 5000, &mut prev).unwrap();
+
+        // 可用内存回退为 200 + 100 + 300 + 100 = 700 kB，已用 300 kB。
+        assert_eq!(snap.mem_total_bytes, 1000 * 1024);
+        assert_eq!(snap.mem_used_bytes, 300 * 1024);
+        assert!((snap.mem_usage_percent - 30.0).abs() < 1e-6);
+
+        // df -P -k 应乘以 1024 并过滤 tmpfs。
+        assert_eq!(snap.disks.len(), 1);
+        assert_eq!(snap.disks[0].mount_point, "/");
+        assert_eq!(snap.disks[0].total_bytes, 2_000_000 * 1024);
+        assert_eq!(snap.disks[0].used_bytes, 500_000 * 1024);
+    }
+
+    #[test]
+    fn serializes_monitor_snapshot_and_events_with_exact_camel_case_fields() {
+        let snap = MonitorSnapshot {
+            timestamp_ms: 1_700_000_000_000,
+            cpu_usage_percent: 33.5,
+            load_1m: 0.4,
+            load_5m: 0.3,
+            load_15m: 0.2,
+            mem_used_bytes: 1024,
+            mem_total_bytes: 2048,
+            mem_usage_percent: 50.0,
+            disks: vec![DiskMetric {
+                mount_point: "/".to_string(),
+                filesystem: "/dev/sda1".to_string(),
+                used_bytes: 512,
+                total_bytes: 1024,
+                usage_percent: 50.0,
+            }],
+            networks: vec![NetworkMetric {
+                name: "eth0".to_string(),
+                oper_state: "UP".to_string(),
+                rx_bytes_per_sec: 128.0,
+                tx_bytes_per_sec: 256.0,
+            }],
+        };
+
+        let val = serde_json::to_value(&snap).unwrap();
+        assert_eq!(val["timestampMs"], 1_700_000_000_000u64);
+        assert_eq!(val["cpuUsagePercent"], 33.5);
+        assert_eq!(val["load1m"], 0.4);
+        assert_eq!(val["load5m"], 0.3);
+        assert_eq!(val["load15m"], 0.2);
+        assert!(val.get("load_1m").is_none());
+        assert_eq!(val["memUsedBytes"], 1024);
+        assert_eq!(val["memTotalBytes"], 2048);
+        assert_eq!(val["memUsagePercent"], 50.0);
+        assert_eq!(val["disks"][0]["mountPoint"], "/");
+        assert_eq!(val["networks"][0]["operState"], "UP");
+        assert_eq!(val["networks"][0]["rxBytesPerSec"], 128.0);
+        assert_eq!(val["networks"][0]["txBytesPerSec"], 256.0);
+
+        let event = serde_json::to_value(MonitorEvent::Snapshot(snap)).unwrap();
+        assert_eq!(event["event"], "snapshot");
+        assert_eq!(event["data"]["load1m"], 0.4);
+
+        let connected = serde_json::to_value(MonitorEvent::Connected {
+            monitor_id: "mon-1".to_string(),
+        })
+        .unwrap();
+        assert_eq!(connected["event"], "connected");
+        assert_eq!(connected["data"]["monitorId"], "mon-1");
+    }
+}

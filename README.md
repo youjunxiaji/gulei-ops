@@ -1,0 +1,39 @@
+# gulei-ops
+
+轻量级 macOS 原生运维工作区客户端，基于 Tauri 2（Rust）与 Vue 3 + TypeScript + xterm.js 构建。
+
+## 核心能力
+
+- **直读 `~/.ssh/config`**：自动解析本机 SSH 主机配置，支持自定义端口、RSA / Ed25519 私钥、`ssh-agent` 与内存级密钥密码解锁，无需重复录入凭据。
+- **工作区一键分屏**：以项目工作区为入口，点选即打开预设分屏布局（支持 1~N 个面板，内置「前端 + 后端 + 状态」模板），终端连上后自动切换至配置的初始目录并执行可选启动命令。
+- **单连接 SSH 多路复用**：同一工作区内的多个终端与状态监控共享同一条 SSH 连接，切换已打开工作区标签保持会话不断开，关闭标签自动释放连接。
+- **零 Agent 实时监控**：复用 SSH 连接定时读取目标主机 `/proc/stat`、`/proc/loadavg`、`/proc/meminfo`、`df` 与 `/proc/net/dev`，实时展示 CPU、负载、内存、磁盘（支持切换挂载点）与网卡吞吐曲线，仅在打开时采集、不落盘历史数据。
+
+## 开发端口
+
+- 前端 Vite 开发服务器端口：`5185`（`http://127.0.0.1:5185`）
+
+## 常用命令
+
+```bash
+# 安装前端依赖
+npm install
+
+# 启动 Tauri 桌面端开发模式
+npm run tauri dev
+
+# 前端类型检查与构建
+npm run typecheck
+npm run build
+
+# Rust 单元测试与静态检查
+cd src-tauri && cargo test && cargo clippy --all-targets -- -D warnings
+
+# 打包 macOS 原生应用（.app / .dmg）
+npm run tauri build
+```
+
+## 配置文件位置
+
+- SSH 主机源：`~/.ssh/config`（只读）
+- 工作区配置：`~/Library/Application Support/com.gulei.ops/workspaces.json`

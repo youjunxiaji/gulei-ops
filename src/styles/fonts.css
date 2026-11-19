@@ -1,0 +1,15 @@
+@font-face {
+    font-family: 'GuleiNerdMono';
+    src: url('../assets/fonts/HackNerdFontMono-Regular.ttf') format('truetype');
+    font-weight: 400;
+    font-style: normal;
+    font-display: block;
+}
+
+@font-face {
+    font-family: 'GuleiNerdMono';
+    src: url('../assets/fonts/HackNerdFontMono-Bold.ttf') format('truetype');
+    font-weight: 700;
+    font-style: normal;
+    font-display: block;
+}

@@ -1,0 +1,24 @@
+[package]
+name = "gulei-ops"
+version = "0.1.0"
+description = "轻量级 macOS 原生运维工作区客户端"
+authors = ["gulei"]
+edition = "2021"
+
+[lib]
+name = "gulei_ops_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+russh = "0.65"
+dirs = "6"
+uuid = { version = "1", features = ["v4"] }
+base64 = "0.22"
+thiserror = "2"
