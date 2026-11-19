@@ -358,7 +358,7 @@ const initTerminal = (): void => {
 
     // 处理 macOS 常用快捷键与全局应用快捷键穿透
     term.attachCustomKeyEventHandler((event: KeyboardEvent): boolean => {
-        if (!event.metaKey || event.ctrlKey || event.altKey) {
+        if (!event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) {
             return true;
         }
         const key = event.key.toLowerCase();
@@ -388,7 +388,7 @@ const initTerminal = (): void => {
             return false;
         }
 
-        if (key === 'b' || key === 'n') {
+        if (key === 'b' || key === 'n' || key === 'w') {
             return false;
         }
 

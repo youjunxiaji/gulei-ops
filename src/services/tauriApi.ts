@@ -1,5 +1,12 @@
 import { Channel, invoke } from '@tauri-apps/api/core';
-import { MonitorEvent, SshHostConfig, TerminalEvent, WorkspaceConfig } from '../types/ops';
+import {
+    CloseRequestEvent,
+    CloseRequestKind,
+    MonitorEvent,
+    SshHostConfig,
+    TerminalEvent,
+    WorkspaceConfig,
+} from '../types/ops';
 
 export interface OpenTerminalParams {
     hostAlias: string;
@@ -96,3 +103,11 @@ export const stopMonitor = (monitorId: string): Promise<void> =>
 // 清除后端缓存的指定主机私钥密码
 export const clearHostPassphrase = (hostAlias: string): Promise<void> =>
     invoke<void>('clear_host_passphrase', { hostAlias });
+
+// 注册窗口关闭与退出应用二次确认守卫通道
+export const registerCloseGuard = (onEvent: Channel<CloseRequestEvent>): Promise<void> =>
+    invoke<void>('register_close_guard', { onEvent });
+
+// 用户确认后执行窗口关闭或退出应用
+export const confirmCloseApp = (kind: CloseRequestKind): Promise<void> =>
+    invoke<void>('confirm_close_app', { kind });

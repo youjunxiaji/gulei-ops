@@ -20,6 +20,15 @@ export enum ErrorCode {
     ChannelError = 'CHANNEL_ERROR',
 }
 
+export enum CloseRequestKind {
+    Window = 'window',
+    Quit = 'quit',
+}
+
+export interface CloseRequestEvent {
+    kind: CloseRequestKind;
+}
+
 export interface SshHostConfig {
     alias: string;
     hostname: string;

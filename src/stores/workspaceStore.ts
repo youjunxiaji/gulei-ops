@@ -1,6 +1,7 @@
 import { computed, reactive } from 'vue';
 import {
     clearHostPassphrase as apiClearHostPassphrase,
+    confirmCloseApp as apiConfirmCloseApp,
     deleteWorkspace as apiDeleteWorkspace,
     listSshHosts as apiListSshHosts,
     listWorkspaces as apiListWorkspaces,
@@ -9,7 +10,7 @@ import {
     touchWorkspace as apiTouchWorkspace,
     updatePanelRatios as apiUpdatePanelRatios,
 } from '../services/tauriApi';
-import { SshHostConfig, WorkspaceConfig } from '../types/ops';
+import { CloseRequestKind, SshHostConfig, WorkspaceConfig } from '../types/ops';
 import { WorkspaceModalMode } from '../types/ui';
 import { createUniqueId, normalizePanelsRatios, parseErrorPayload } from '../utils/format';
 
@@ -125,10 +126,13 @@ interface WorkspaceStoreState {
     hostPassphraseVersion: Record<string, number>;
     reconnectTokens: Record<string, number>;
     deleteCandidate: WorkspaceConfig | null;
+    closeTabCandidate: WorkspaceConfig | null;
+    closeAppCandidate: CloseRequestKind | null;
     loading: boolean;
     hostsLoading: boolean;
     savingWorkspace: boolean;
     deletingWorkspace: boolean;
+    closingApp: boolean;
     errorBanner: string | null;
 }
 
@@ -150,10 +154,13 @@ const state = reactive<WorkspaceStoreState>({
     hostPassphraseVersion: {},
     reconnectTokens: {},
     deleteCandidate: null,
+    closeTabCandidate: null,
+    closeAppCandidate: null,
     loading: false,
     hostsLoading: false,
     savingWorkspace: false,
     deletingWorkspace: false,
+    closingApp: false,
     errorBanner: null,
 });
 
@@ -386,6 +393,9 @@ const deleteWorkspace = async (workspaceId: string): Promise<void> => {
         if (state.deleteCandidate?.id === workspaceId) {
             state.deleteCandidate = null;
         }
+        if (state.closeTabCandidate?.id === workspaceId) {
+            state.closeTabCandidate = null;
+        }
     } catch (error) {
         const parsed = parseErrorPayload(error);
         setErrorBanner(`删除工作区失败：${parsed.message}`);
@@ -407,6 +417,73 @@ const confirmDeleteWorkspace = async (): Promise<void> => {
         return;
     }
     await deleteWorkspace(state.deleteCandidate.id);
+};
+
+const requestCloseWorkspaceTab = (workspaceId: string): void => {
+    if (state.closeAppCandidate || state.deleteCandidate) {
+        return;
+    }
+    const target = state.workspaces.find((ws) => ws.id === workspaceId) ?? null;
+    if (!target || !state.openWorkspaceIds.includes(workspaceId)) {
+        return;
+    }
+    state.closeTabCandidate = target;
+};
+
+const cancelCloseWorkspaceTab = (): void => {
+    state.closeTabCandidate = null;
+};
+
+const confirmCloseWorkspaceTab = (): void => {
+    const target = state.closeTabCandidate;
+    if (!target) {
+        return;
+    }
+    state.closeTabCandidate = null;
+    closeWorkspaceTab(target.id);
+};
+
+const executeCloseApp = async (kind: CloseRequestKind): Promise<void> => {
+    if (state.closingApp) {
+        return;
+    }
+    state.closingApp = true;
+    try {
+        await apiConfirmCloseApp(kind);
+    } catch (error) {
+        state.closingApp = false;
+        const parsed = parseErrorPayload(error);
+        setErrorBanner(`关闭应用失败：${parsed.message}`);
+    }
+};
+
+const requestCloseApp = (kind: CloseRequestKind): void => {
+    if (state.closingApp) {
+        return;
+    }
+    if (state.openWorkspaceIds.length === 0) {
+        state.closeTabCandidate = null;
+        state.closeAppCandidate = null;
+        void executeCloseApp(kind);
+        return;
+    }
+    state.closeTabCandidate = null;
+    state.closeAppCandidate = kind;
+};
+
+const cancelCloseApp = (): void => {
+    if (state.closingApp) {
+        return;
+    }
+    state.closeAppCandidate = null;
+};
+
+const confirmCloseApp = async (): Promise<void> => {
+    const kind = state.closeAppCandidate;
+    if (!kind) {
+        return;
+    }
+    await executeCloseApp(kind);
 };
 
 const updateRatiosDebounced = (workspaceId: string, ratios: Record<string, number>): void => {
@@ -539,6 +616,12 @@ export const workspaceStore = {
     requestDeleteWorkspace,
     cancelDeleteWorkspace,
     confirmDeleteWorkspace,
+    requestCloseWorkspaceTab,
+    cancelCloseWorkspaceTab,
+    confirmCloseWorkspaceTab,
+    requestCloseApp,
+    cancelCloseApp,
+    confirmCloseApp,
     updateRatiosDebounced,
     reorderWorkspaces,
     toggleSidebar,

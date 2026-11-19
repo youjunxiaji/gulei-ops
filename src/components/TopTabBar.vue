@@ -19,13 +19,13 @@ const handleSelectTab = (workspaceId: string): void => {
 };
 
 const handleCloseTab = (workspaceId: string): void => {
-    workspaceStore.closeWorkspaceTab(workspaceId);
+    workspaceStore.requestCloseWorkspaceTab(workspaceId);
 };
 
 const handleTabAuxClick = (event: MouseEvent, workspaceId: string): void => {
     if (event.button === 1) {
         event.preventDefault();
-        workspaceStore.closeWorkspaceTab(workspaceId);
+        workspaceStore.requestCloseWorkspaceTab(workspaceId);
     }
 };
 
@@ -100,7 +100,7 @@ const handleReconnectAll = (): void => {
                     type="button"
                     class="topbar__tab-close"
                     :aria-label="`关闭工作区 ${ws.name}`"
-                    title="关闭标签页"
+                    title="关闭标签页 (⌘W)"
                     @click.stop="handleCloseTab(ws.id)"
                 >
                     <X :size="12" :stroke-width="2" />

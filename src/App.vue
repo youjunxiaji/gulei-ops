@@ -1,10 +1,13 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { Channel } from '@tauri-apps/api/core';
 import {
     AlertCircle,
     GripVertical,
     Layers,
+    LogOut,
     Plus,
+    Power,
     Server,
     Terminal as TerminalIcon,
     Trash2,
@@ -15,14 +18,18 @@ import Sidebar from './components/Sidebar.vue';
 import SplitWorkspace from './components/SplitWorkspace.vue';
 import TopTabBar from './components/TopTabBar.vue';
 import WorkspaceModal from './components/WorkspaceModal.vue';
+import { registerCloseGuard } from './services/tauriApi';
 import { themeStore } from './stores/themeStore';
 import { workspaceStore } from './stores/workspaceStore';
+import { CloseRequestEvent, CloseRequestKind } from './types/ops';
 import { ReorderAxis } from './types/ui';
 import { formatRelativeTime } from './utils/format';
 import { usePointerReorder } from './utils/usePointerReorder';
 
 const welcomeScrollRef = ref<HTMLElement | null>(null);
 const welcomeGridRef = ref<HTMLElement | null>(null);
+const closeTabConfirmBtnRef = ref<HTMLButtonElement | null>(null);
+const closeAppConfirmBtnRef = ref<HTMLButtonElement | null>(null);
 
 const openWorkspaces = workspaceStore.openWorkspaces;
 const orderedWorkspaces = workspaceStore.orderedWorkspaces;
@@ -30,7 +37,18 @@ const activeWorkspaceId = computed(() => workspaceStore.state.activeWorkspaceId)
 const errorBanner = computed(() => workspaceStore.state.errorBanner);
 const deleteCandidate = computed(() => workspaceStore.state.deleteCandidate);
 const deletingWorkspace = computed(() => workspaceStore.state.deletingWorkspace);
+const closeTabCandidate = computed(() => workspaceStore.state.closeTabCandidate);
+const closeAppCandidate = computed(() => workspaceStore.state.closeAppCandidate);
+const closingApp = computed(() => workspaceStore.state.closingApp);
 const hostsCount = computed(() => workspaceStore.state.hosts.length);
+
+const hasBlockingDialog = computed<boolean>(
+    () =>
+        workspaceStore.state.workspaceModalOpen ||
+        Boolean(deleteCandidate.value) ||
+        Boolean(closeTabCandidate.value) ||
+        Boolean(closeAppCandidate.value),
+);
 
 const {
     displayItems: displayWelcomeWorkspaces,
@@ -80,14 +98,45 @@ const handleConfirmDelete = (): void => {
     void workspaceStore.confirmDeleteWorkspace();
 };
 
+const handleCancelCloseTab = (): void => {
+    workspaceStore.cancelCloseWorkspaceTab();
+};
+
+const handleConfirmCloseTab = (): void => {
+    workspaceStore.confirmCloseWorkspaceTab();
+};
+
+const handleCancelCloseApp = (): void => {
+    workspaceStore.cancelCloseApp();
+};
+
+const handleConfirmCloseApp = (): void => {
+    void workspaceStore.confirmCloseApp();
+};
+
 const handleGlobalKeyDown = (event: KeyboardEvent): void => {
-    if (event.key === 'Escape' && deleteCandidate.value && !deletingWorkspace.value) {
-        event.preventDefault();
-        workspaceStore.cancelDeleteWorkspace();
-        return;
+    if (event.key === 'Escape') {
+        if (closeAppCandidate.value && !closingApp.value) {
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            workspaceStore.cancelCloseApp();
+            return;
+        }
+        if (closeTabCandidate.value) {
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            workspaceStore.cancelCloseWorkspaceTab();
+            return;
+        }
+        if (deleteCandidate.value && !deletingWorkspace.value) {
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            workspaceStore.cancelDeleteWorkspace();
+            return;
+        }
     }
 
-    if (!event.metaKey || event.ctrlKey || event.altKey) {
+    if (!event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) {
         return;
     }
     const key = event.key.toLowerCase();
@@ -96,16 +145,46 @@ const handleGlobalKeyDown = (event: KeyboardEvent): void => {
         event.preventDefault();
         workspaceStore.toggleSidebar();
     } else if (key === 'n') {
-        if (!workspaceStore.state.workspaceModalOpen && !deleteCandidate.value) {
+        if (!hasBlockingDialog.value) {
             event.preventDefault();
             workspaceStore.openCreateWorkspaceModal();
         }
+    } else if (key === 'w') {
+        event.preventDefault();
+        if (!hasBlockingDialog.value && activeWorkspaceId.value) {
+            workspaceStore.requestCloseWorkspaceTab(activeWorkspaceId.value);
+        }
     }
+};
+
+watch(closeTabCandidate, async (candidate) => {
+    if (candidate) {
+        await nextTick();
+        closeTabConfirmBtnRef.value?.focus();
+    }
+});
+
+watch(closeAppCandidate, async (candidate) => {
+    if (candidate) {
+        await nextTick();
+        closeAppConfirmBtnRef.value?.focus();
+    }
+});
+
+const initCloseGuard = (): void => {
+    const channel = new Channel<CloseRequestEvent>();
+    channel.onmessage = (event: CloseRequestEvent) => {
+        workspaceStore.requestCloseApp(event.kind);
+    };
+    void registerCloseGuard(channel).catch(() => {
+        // 忽略非 Tauri 预览环境下的关闭守卫注册失败
+    });
 };
 
 onMounted(() => {
     themeStore.init();
     void workspaceStore.init();
+    initCloseGuard();
     window.addEventListener('keydown', handleGlobalKeyDown);
 });
 
@@ -248,6 +327,7 @@ onBeforeUnmount(() => {
                         <div class="welcome__shortcuts">
                             <span><kbd class="mono">⌘B</kbd> 切换侧边栏</span>
                             <span><kbd class="mono">⌘N</kbd> 新建工作区</span>
+                            <span><kbd class="mono">⌘W</kbd> 关闭当前标签</span>
                             <span><kbd class="mono">⌘K</kbd> 清空当前终端</span>
                         </div>
                     </div>
@@ -286,6 +366,122 @@ onBeforeUnmount(() => {
                     <span class="welcome-card__time tabular-nums">
                         {{ formatRelativeTime(draggingWelcomeItem.lastUsedAt) }}
                     </span>
+                </div>
+            </div>
+        </Teleport>
+
+        <!-- 关闭工作区标签二次确认弹窗 -->
+        <Teleport to="body">
+            <div
+                v-if="closeTabCandidate"
+                class="confirm-backdrop"
+                role="presentation"
+                @mousedown.self="handleCancelCloseTab"
+            >
+                <div
+                    class="confirm-dialog"
+                    role="alertdialog"
+                    aria-modal="true"
+                    aria-labelledby="close-tab-dialog-title"
+                >
+                    <div class="confirm-dialog__head">
+                        <span class="confirm-dialog__icon confirm-dialog__icon--warn">
+                            <Power :size="16" :stroke-width="2" />
+                        </span>
+                        <div>
+                            <h2 id="close-tab-dialog-title" class="confirm-dialog__title">
+                                确认关闭工作区标签
+                            </h2>
+                            <p class="confirm-dialog__desc">
+                                将关闭工作区 <strong>{{ closeTabCandidate.name }}</strong>（主机
+                                <span class="mono">{{ closeTabCandidate.hostAlias }}</span>）并断开当前终端与监控会话，工作区配置不会被删除。
+                            </p>
+                        </div>
+                    </div>
+
+                    <div class="confirm-dialog__actions">
+                        <button
+                            type="button"
+                            class="ops-btn ops-btn--ghost"
+                            @click="handleCancelCloseTab"
+                        >
+                            取消
+                        </button>
+                        <button
+                            ref="closeTabConfirmBtnRef"
+                            type="button"
+                            class="ops-btn ops-btn--primary"
+                            @click="handleConfirmCloseTab"
+                        >
+                            确认关闭
+                        </button>
+                    </div>
+                </div>
+            </div>
+        </Teleport>
+
+        <!-- 关闭窗口 / 退出应用二次确认弹窗 -->
+        <Teleport to="body">
+            <div
+                v-if="closeAppCandidate"
+                class="confirm-backdrop confirm-backdrop--top"
+                role="presentation"
+                @mousedown.self="handleCancelCloseApp"
+            >
+                <div
+                    class="confirm-dialog"
+                    role="alertdialog"
+                    aria-modal="true"
+                    aria-labelledby="close-app-dialog-title"
+                >
+                    <div class="confirm-dialog__head">
+                        <span class="confirm-dialog__icon confirm-dialog__icon--warn">
+                            <LogOut :size="16" :stroke-width="2" />
+                        </span>
+                        <div>
+                            <h2 id="close-app-dialog-title" class="confirm-dialog__title">
+                                {{ closeAppCandidate === CloseRequestKind.Quit ? '确认退出 gulei-ops' : '确认关闭窗口' }}
+                            </h2>
+                            <p class="confirm-dialog__desc">
+                                当前仍有 <strong>{{ openWorkspaces.length }}</strong> 个已打开的工作区标签，{{ closeAppCandidate === CloseRequestKind.Quit ? '退出' : '关闭' }}后将断开以下会话：
+                            </p>
+                            <div class="confirm-dialog__tags">
+                                <span
+                                    v-for="ws in openWorkspaces"
+                                    :key="ws.id"
+                                    class="confirm-dialog__tag"
+                                >
+                                    {{ ws.name }}
+                                </span>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="confirm-dialog__actions">
+                        <button
+                            type="button"
+                            class="ops-btn ops-btn--ghost"
+                            :disabled="closingApp"
+                            @click="handleCancelCloseApp"
+                        >
+                            取消
+                        </button>
+                        <button
+                            ref="closeAppConfirmBtnRef"
+                            type="button"
+                            class="ops-btn ops-btn--danger"
+                            :disabled="closingApp"
+                            @click="handleConfirmCloseApp"
+                        >
+                            {{
+                                closingApp
+                                    ? '正在关闭...'
+                                    : closeAppCandidate === CloseRequestKind.Quit
+                                      ? '确认退出'
+                                      : '确认关闭'
+                            }}
+                        </button>
+                    </div>
                 </div>
             </div>
         </Teleport>
@@ -639,6 +835,10 @@ onBeforeUnmount(() => {
     z-index: 70;
 }
 
+.confirm-backdrop--top {
+    z-index: 80;
+}
+
 .confirm-dialog {
     display: flex;
     flex-direction: column;
@@ -670,6 +870,11 @@ onBeforeUnmount(() => {
     flex-shrink: 0;
 }
 
+.confirm-dialog__icon--warn {
+    background-color: var(--status-warn-soft);
+    color: var(--status-warn);
+}
+
 .confirm-dialog__title {
     margin: 0 0 4px;
     font-size: 14.5px;
@@ -686,6 +891,25 @@ onBeforeUnmount(() => {
 
 .confirm-dialog__desc strong {
     color: var(--text-primary);
+}
+
+.confirm-dialog__tags {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-top: 8px;
+}
+
+.confirm-dialog__tag {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 7px;
+    border-radius: var(--radius-xs);
+    background-color: var(--bg-subtle);
+    border: 1px solid var(--border-subtle);
+    color: var(--text-primary);
+    font-size: 11.5px;
+    font-weight: 500;
 }
 
 .confirm-dialog__actions {

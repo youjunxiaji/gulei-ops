@@ -9,7 +9,7 @@
 - 前端状态与密码广播：`src/stores/workspaceStore.ts`
 - 后端入口与命令注册：`src-tauri/src/lib.rs`、`src-tauri/src/main.rs`
 
-## 16 个 IPC 命令总览
+## 18 个 IPC 命令总览
 
 Tauri v2 自动把 Rust `snake_case` 参数名映射为前端 `camelCase`。
 
@@ -31,6 +31,8 @@ Tauri v2 自动把 Rust `snake_case` 参数名映射为前端 `camelCase`。
 | 实时监控 | `set_monitor_paused` | 暂停或恢复监控定时采样 |
 | 实时监控 | `stop_monitor` | 停止采样任务并释放一次 SSH 连接引用 |
 | 认证缓存 | `clear_host_passphrase` | 清除后端内存中指定主机的私钥密码缓存 |
+| 窗口守卫 | `register_close_guard` | 注册窗口关闭与退出应用的二次确认 `CloseRequestEvent` Channel |
+| 窗口守卫 | `confirm_close_app` | 用户确认后清理全部远程会话并关闭主窗口或退出应用 |
 
 ## 事件流与错误码约定
 
@@ -39,6 +41,8 @@ Tauri v2 自动把 Rust `snake_case` 参数名映射为前端 `camelCase`。
 - 连接初始阶段失败时，后端会同时向 `Channel` 发送 `error` 事件并返回带 `CODE: message` 前缀的 `Err`；前端在 `TerminalPane.vue` / `MonitorPane.vue` 中通过 `channelHandledError` 防止重复弹窗提示。
 - 私钥需要密码时，用户在工作区任一面板输入后，`workspaceStore` 更新内存中的 `hostPassphrases` 并递增该主机的版本号，同工作区其他等待密码的终端/监控面板自动触发重连解锁；密码仅存内存、不写磁盘。
 
-## 窗口关闭清理
+## 原生菜单与窗口关闭清理
 
-`src-tauri/src/lib.rs` 监听 `WindowEvent::CloseRequested` 与 `WindowEvent::Destroyed`，自动调用 `terminal_manager.close_all()` 与 `monitor_manager.stop_all()`，确保所有远程 Channel 与 SSH 连接优雅断开。
+- `src-tauri/src/lib.rs` 通过 `build_app_menu` 定制系统菜单，保留标准 App / File / Edit / View / Window / Help 项，移除默认绑定 `Cmd+W` 的 `PredefinedMenuItem::close_window`，改将关闭窗口绑定为 `Cmd+Shift+W`、退出绑定为 `Cmd+Q` 并统一经 `CloseRequestEvent` Channel 交由前端判断：存在已打开工作区标签时弹窗二次确认并告知受影响标签，无打开标签时立即回调 `confirm_close_app` 直接关闭退出；`Cmd+W` 则留给前端触发当前标签关闭确认。
+- 当 `close_guard_channel` 已注册且尚未确认放行时，`WindowEvent::CloseRequested`（红绿灯、`Cmd+Shift+W`）、`Quit` 菜单（`Cmd+Q`）与 `RunEvent::ExitRequested`（Dock 右键退出）均会拦截并推送 `CloseRequestEvent`；若前端尚未就绪或通道失效则直接清理并放行，避免应用卡死。
+- 用户确认退出调用 `confirm_close_app` 或窗口最终销毁触发 `WindowEvent::Destroyed` 时，自动调用 `terminal_manager.close_all()` 与 `monitor_manager.stop_all()`，确保所有远程 Channel 与 SSH 连接优雅断开。
