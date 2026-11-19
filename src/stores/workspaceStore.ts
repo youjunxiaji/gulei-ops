@@ -4,6 +4,7 @@ import {
     deleteWorkspace as apiDeleteWorkspace,
     listSshHosts as apiListSshHosts,
     listWorkspaces as apiListWorkspaces,
+    reorderWorkspaces as apiReorderWorkspaces,
     saveWorkspace as apiSaveWorkspace,
     touchWorkspace as apiTouchWorkspace,
     updatePanelRatios as apiUpdatePanelRatios,
@@ -13,6 +14,11 @@ import { WorkspaceModalMode } from '../types/ui';
 import { createUniqueId, normalizePanelsRatios, parseErrorPayload } from '../utils/format';
 
 const SIDEBAR_STORAGE_KEY = 'gulei-ops:sidebar-collapsed';
+const SIDEBAR_WIDTH_STORAGE_KEY = 'gulei-ops:sidebar-width';
+export const SIDEBAR_DEFAULT_WIDTH = 236;
+export const SIDEBAR_MIN_WIDTH = 180;
+export const SIDEBAR_MAX_WIDTH = 460;
+const SIDEBAR_MAX_VIEWPORT_RATIO = 0.45;
 const RATIO_DEBOUNCE_MS = 320;
 
 const readStoredSidebarCollapsed = (): boolean => {
@@ -31,12 +37,83 @@ const writeStoredSidebarCollapsed = (collapsed: boolean): void => {
     }
 };
 
+const getEffectiveSidebarMaxWidth = (): number => {
+    if (typeof window === 'undefined' || !Number.isFinite(window.innerWidth)) {
+        return SIDEBAR_MAX_WIDTH;
+    }
+    const viewportLimit = Math.floor(window.innerWidth * SIDEBAR_MAX_VIEWPORT_RATIO);
+    return Math.min(SIDEBAR_MAX_WIDTH, Math.max(SIDEBAR_MIN_WIDTH, viewportLimit));
+};
+
+const clampSidebarWidth = (width: number): number => {
+    if (!Number.isFinite(width)) {
+        return SIDEBAR_DEFAULT_WIDTH;
+    }
+    const rounded = Math.round(width);
+    return Math.min(getEffectiveSidebarMaxWidth(), Math.max(SIDEBAR_MIN_WIDTH, rounded));
+};
+
+const readStoredSidebarWidth = (): number => {
+    try {
+        const raw = window.localStorage.getItem(SIDEBAR_WIDTH_STORAGE_KEY);
+        if (!raw) {
+            return SIDEBAR_DEFAULT_WIDTH;
+        }
+        const parsed = Number(raw);
+        return Number.isFinite(parsed) && parsed > 0
+            ? clampSidebarWidth(parsed)
+            : SIDEBAR_DEFAULT_WIDTH;
+    } catch {
+        return SIDEBAR_DEFAULT_WIDTH;
+    }
+};
+
+const writeStoredSidebarWidth = (width: number): void => {
+    try {
+        window.localStorage.setItem(SIDEBAR_WIDTH_STORAGE_KEY, String(width));
+    } catch {
+        // 忽略受限环境下的本地存储写入异常
+    }
+};
+
+// 将完整或筛选子集的新 ID 顺序映射回完整工作区数组，保持未参与重排的条目原位不动
+const applySubsetOrder = (
+    current: WorkspaceConfig[],
+    orderedIds: string[],
+): WorkspaceConfig[] => {
+    const idSet = new Set(orderedIds);
+    const matchedIndices: number[] = [];
+    const byId = new Map<string, WorkspaceConfig>();
+
+    current.forEach((workspace, index) => {
+        if (idSet.has(workspace.id)) {
+            matchedIndices.push(index);
+            byId.set(workspace.id, workspace);
+        }
+    });
+
+    const orderedSubset = orderedIds
+        .map((id) => byId.get(id))
+        .filter((workspace): workspace is WorkspaceConfig => workspace !== undefined);
+
+    if (orderedSubset.length !== matchedIndices.length) {
+        return current;
+    }
+
+    const next = [...current];
+    matchedIndices.forEach((targetIndex, subsetPos) => {
+        next[targetIndex] = orderedSubset[subsetPos];
+    });
+    return next;
+};
+
 interface WorkspaceStoreState {
     hosts: SshHostConfig[];
     workspaces: WorkspaceConfig[];
     openWorkspaceIds: string[];
     activeWorkspaceId: string | null;
     sidebarCollapsed: boolean;
+    sidebarWidth: number;
     activePanelId: string | null;
     searchQuery: string;
     editingWorkspace: WorkspaceConfig | null;
@@ -61,6 +138,7 @@ const state = reactive<WorkspaceStoreState>({
     openWorkspaceIds: [],
     activeWorkspaceId: null,
     sidebarCollapsed: readStoredSidebarCollapsed(),
+    sidebarWidth: readStoredSidebarWidth(),
     activePanelId: null,
     searchQuery: '',
     editingWorkspace: null,
@@ -80,6 +158,7 @@ const state = reactive<WorkspaceStoreState>({
 });
 
 const ratioDebounceTimers = new Map<string, ReturnType<typeof setTimeout>>();
+let reorderRequestSeq = 0;
 
 const openWorkspaces = computed<WorkspaceConfig[]>(() =>
     state.openWorkspaceIds
@@ -94,22 +173,17 @@ const activeWorkspace = computed<WorkspaceConfig | null>(() => {
     return state.workspaces.find((ws) => ws.id === state.activeWorkspaceId) ?? null;
 });
 
-const sortedWorkspaces = computed<WorkspaceConfig[]>(() => {
+const orderedWorkspaces = computed<WorkspaceConfig[]>(() => state.workspaces);
+
+const filteredWorkspaces = computed<WorkspaceConfig[]>(() => {
     const query = state.searchQuery.trim().toLowerCase();
-    const list = state.workspaces.filter((ws) => {
-        if (!query) {
-            return true;
-        }
-        return (
-            ws.name.toLowerCase().includes(query) || ws.hostAlias.toLowerCase().includes(query)
-        );
-    });
-    return [...list].sort((a, b) => {
-        if (b.lastUsedAt !== a.lastUsedAt) {
-            return b.lastUsedAt - a.lastUsedAt;
-        }
-        return a.name.localeCompare(b.name, 'zh-CN');
-    });
+    if (!query) {
+        return state.workspaces;
+    }
+    return state.workspaces.filter(
+        (ws) =>
+            ws.name.toLowerCase().includes(query) || ws.hostAlias.toLowerCase().includes(query),
+    );
 });
 
 const dismissErrorBanner = (): void => {
@@ -247,7 +321,7 @@ const saveWorkspace = async (workspace: WorkspaceConfig): Promise<WorkspaceConfi
         if (index >= 0) {
             state.workspaces.splice(index, 1, normalizedSaved);
         } else {
-            state.workspaces.unshift(normalizedSaved);
+            state.workspaces.push(normalizedSaved);
         }
 
         if (!existed) {
@@ -284,7 +358,7 @@ const duplicateWorkspace = async (workspace: WorkspaceConfig): Promise<void> => 
     state.errorBanner = null;
     try {
         const saved = await apiSaveWorkspace(cloned);
-        state.workspaces.unshift({
+        state.workspaces.push({
             ...saved,
             panels: normalizePanelsRatios(saved.panels),
         });
@@ -361,9 +435,53 @@ const updateRatiosDebounced = (workspaceId: string, ratios: Record<string, numbe
     ratioDebounceTimers.set(workspaceId, timer);
 };
 
+const reorderWorkspaces = async (orderedIds: string[]): Promise<void> => {
+    const previous = [...state.workspaces];
+    const next = applySubsetOrder(previous, orderedIds);
+    const changed = next.some((workspace, index) => workspace.id !== previous[index]?.id);
+    if (!changed) {
+        return;
+    }
+
+    state.workspaces = next;
+    state.errorBanner = null;
+    const seq = ++reorderRequestSeq;
+
+    try {
+        const persisted = await apiReorderWorkspaces(next.map((workspace) => workspace.id));
+        if (seq !== reorderRequestSeq) {
+            return;
+        }
+        state.workspaces = persisted.map((workspace) => ({
+            ...workspace,
+            panels: normalizePanelsRatios(workspace.panels),
+        }));
+    } catch (error) {
+        if (seq === reorderRequestSeq) {
+            state.workspaces = previous;
+        }
+        const parsed = parseErrorPayload(error);
+        setErrorBanner(`保存工作区排序失败：${parsed.message}`);
+    }
+};
+
 const toggleSidebar = (): void => {
     state.sidebarCollapsed = !state.sidebarCollapsed;
     writeStoredSidebarCollapsed(state.sidebarCollapsed);
+};
+
+const setSidebarWidth = (width: number, persist = false): void => {
+    const clamped = clampSidebarWidth(width);
+    state.sidebarWidth = clamped;
+    if (persist) {
+        writeStoredSidebarWidth(clamped);
+    }
+};
+
+const resetSidebarWidth = (): void => {
+    const clamped = clampSidebarWidth(SIDEBAR_DEFAULT_WIDTH);
+    state.sidebarWidth = clamped;
+    writeStoredSidebarWidth(clamped);
 };
 
 const setActivePanel = (panelId: string | null): void => {
@@ -409,7 +527,8 @@ export const workspaceStore = {
     state,
     openWorkspaces,
     activeWorkspace,
-    sortedWorkspaces,
+    orderedWorkspaces,
+    filteredWorkspaces,
     init,
     refreshHosts,
     openWorkspace,
@@ -421,7 +540,10 @@ export const workspaceStore = {
     cancelDeleteWorkspace,
     confirmDeleteWorkspace,
     updateRatiosDebounced,
+    reorderWorkspaces,
     toggleSidebar,
+    setSidebarWidth,
+    resetSidebarWidth,
     setActivePanel,
     triggerWorkspaceReconnect,
     openCreateWorkspaceModal,

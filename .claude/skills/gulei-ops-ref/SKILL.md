@@ -15,7 +15,7 @@ description: "理解、排查或修改 gulei-ops 的 SSH 连接复用、终端 P
 
 | 模块 | 任务关键词 | 参考 |
 |---|---|---|
-| 架构与 IPC 契约 | 15 个 Tauri 命令、Channel 事件流、错误码、私钥密码联动、前后端类型对齐 | [架构与 IPC 契约](references/architecture-ipc.md) |
+| 架构与 IPC 契约 | 16 个 Tauri 命令、Channel 事件流、错误码、私钥密码联动、前后端类型对齐 | [架构与 IPC 契约](references/architecture-ipc.md) |
 | SSH 配置与终端 PTY | `~/.ssh/config` 解析、SshPool 多路复用、RSA 哈希协商、ssh-agent、PTY 防死锁、启动目录 cd | [SSH 与终端 PTY](references/ssh-and-pty.md) |
 | 实时监控与工作区存储 | `/proc` 与 `df` 单命令采集、200ms 首次双采样、旧内核回退、`workspaces.json` 原子保存 | [实时监控与工作区存储](references/monitor-and-store.md) |
 

@@ -127,6 +127,32 @@ impl WorkspaceStore {
         self.write_unlocked(&workspaces)
     }
 
+    // 按传入 ID 顺序重排工作区并持久化，未在列表中的已有工作区保持原相对顺序附在末尾。
+    pub fn reorder(&self, workspace_ids: &[String]) -> Result<Vec<WorkspaceConfig>, String> {
+        let _guard = self.lock.lock().map_err(|_| "工作区存储锁异常".to_string())?;
+        let workspaces = self.read_unlocked()?;
+        let original_order: Vec<String> = workspaces.iter().map(|item| item.id.clone()).collect();
+        let mut by_id: HashMap<String, WorkspaceConfig> = workspaces
+            .into_iter()
+            .map(|item| (item.id.clone(), item))
+            .collect();
+
+        let mut reordered = Vec::with_capacity(original_order.len());
+        for id in workspace_ids {
+            if let Some(workspace) = by_id.remove(id) {
+                reordered.push(workspace);
+            }
+        }
+        for id in original_order {
+            if let Some(workspace) = by_id.remove(&id) {
+                reordered.push(workspace);
+            }
+        }
+
+        self.write_unlocked(&reordered)?;
+        Ok(reordered)
+    }
+
     // 更新指定工作区的最近使用时间戳（毫秒）并返回最新配置。
     pub fn touch(&self, workspace_id: &str) -> Result<WorkspaceConfig, String> {
         let _guard = self.lock.lock().map_err(|_| "工作区存储锁异常".to_string())?;
@@ -297,5 +323,34 @@ mod tests {
         assert_eq!(panel.startup_dir, "");
         assert_eq!(panel.startup_cmd, "");
         assert_eq!(panel.refresh_interval_ms, 2000);
+    }
+
+    #[test]
+    fn reorders_workspaces_and_preserves_unlisted_entries() {
+        let path = temp_store_path("reorder");
+        let store = WorkspaceStore::new(path.clone());
+
+        store.save(sample_workspace("ws-a")).unwrap();
+        store.save(sample_workspace("ws-b")).unwrap();
+        store.save(sample_workspace("ws-c")).unwrap();
+
+        let reordered = store
+            .reorder(&[
+                "ws-c".to_string(),
+                "ws-a".to_string(),
+                "ws-c".to_string(),
+                "ws-missing".to_string(),
+            ])
+            .unwrap();
+        let ids: Vec<&str> = reordered.iter().map(|item| item.id.as_str()).collect();
+        assert_eq!(ids, vec!["ws-c", "ws-a", "ws-b"]);
+
+        let persisted = store.list().unwrap();
+        let persisted_ids: Vec<&str> = persisted.iter().map(|item| item.id.as_str()).collect();
+        assert_eq!(persisted_ids, vec!["ws-c", "ws-a", "ws-b"]);
+
+        if let Some(parent) = path.parent() {
+            let _ = fs::remove_dir_all(parent);
+        }
     }
 }

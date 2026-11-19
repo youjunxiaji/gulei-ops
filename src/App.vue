@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import {
     AlertCircle,
+    GripVertical,
     Layers,
     Plus,
     Server,
@@ -16,17 +17,44 @@ import TopTabBar from './components/TopTabBar.vue';
 import WorkspaceModal from './components/WorkspaceModal.vue';
 import { themeStore } from './stores/themeStore';
 import { workspaceStore } from './stores/workspaceStore';
+import { ReorderAxis } from './types/ui';
 import { formatRelativeTime } from './utils/format';
+import { usePointerReorder } from './utils/usePointerReorder';
+
+const welcomeScrollRef = ref<HTMLElement | null>(null);
+const welcomeGridRef = ref<HTMLElement | null>(null);
 
 const openWorkspaces = workspaceStore.openWorkspaces;
-const sortedWorkspaces = workspaceStore.sortedWorkspaces;
+const orderedWorkspaces = workspaceStore.orderedWorkspaces;
 const activeWorkspaceId = computed(() => workspaceStore.state.activeWorkspaceId);
 const errorBanner = computed(() => workspaceStore.state.errorBanner);
 const deleteCandidate = computed(() => workspaceStore.state.deleteCandidate);
 const deletingWorkspace = computed(() => workspaceStore.state.deletingWorkspace);
 const hostsCount = computed(() => workspaceStore.state.hosts.length);
 
+const {
+    displayItems: displayWelcomeWorkspaces,
+    draggingId: draggingWelcomeId,
+    draggingItem: draggingWelcomeItem,
+    isDragging: isWelcomeReordering,
+    floatingStyle: welcomeFloatingStyle,
+    handleItemPointerDown: handleWelcomeCardPointerDown,
+    consumeSuppressedClick: consumeWelcomeSuppressedClick,
+} = usePointerReorder({
+    getItems: () => orderedWorkspaces.value,
+    containerRef: welcomeGridRef,
+    scrollContainerRef: welcomeScrollRef,
+    itemSelector: '.welcome-card',
+    axis: ReorderAxis.Grid,
+    onCommit: (orderedIds: string[]) => {
+        void workspaceStore.reorderWorkspaces(orderedIds);
+    },
+});
+
 const handleOpenWorkspace = (workspaceId: string): void => {
+    if (consumeWelcomeSuppressedClick()) {
+        return;
+    }
     void workspaceStore.openWorkspace(workspaceId);
 };
 
@@ -120,7 +148,11 @@ onBeforeUnmount(() => {
                 />
 
                 <!-- 无已打开工作区时的欢迎与快速入口 -->
-                <div v-if="openWorkspaces.length === 0" class="welcome">
+                <div
+                    v-if="openWorkspaces.length === 0"
+                    ref="welcomeScrollRef"
+                    class="welcome"
+                >
                     <div class="welcome__container">
                         <div class="welcome__hero">
                             <div class="welcome__badge mono">&gt;_ gulei-ops</div>
@@ -135,7 +167,7 @@ onBeforeUnmount(() => {
                                     @click="handleCreateWorkspace"
                                 >
                                     <Plus :size="15" :stroke-width="2.2" />
-                                    <span>{{ sortedWorkspaces.length === 0 ? '新建第一个工作区' : '新建工作区' }}</span>
+                                    <span>{{ orderedWorkspaces.length === 0 ? '新建第一个工作区' : '新建工作区' }}</span>
                                 </button>
                                 <button
                                     type="button"
@@ -148,37 +180,68 @@ onBeforeUnmount(() => {
                             </div>
                         </div>
 
-                        <section v-if="sortedWorkspaces.length > 0" class="welcome__recent">
+                        <section v-if="orderedWorkspaces.length > 0" class="welcome__recent">
                             <div class="welcome__section-head">
                                 <span>快速打开工作区</span>
-                                <span class="tabular-nums">{{ sortedWorkspaces.length }} 个已保存</span>
+                                <span class="welcome__section-meta tabular-nums">
+                                    <template v-if="orderedWorkspaces.length > 1">
+                                        拖拽可排序 ·
+                                    </template>
+                                    {{ orderedWorkspaces.length }} 个已保存
+                                </span>
                             </div>
 
-                            <div class="welcome__grid">
-                                <button
-                                    v-for="ws in sortedWorkspaces"
-                                    :key="ws.id"
-                                    type="button"
-                                    class="welcome-card"
-                                    @click="handleOpenWorkspace(ws.id)"
+                            <div
+                                ref="welcomeGridRef"
+                                class="welcome__grid-wrap"
+                                :class="{ 'is-reordering': isWelcomeReordering }"
+                            >
+                                <TransitionGroup
+                                    name="welcome-reorder"
+                                    tag="div"
+                                    class="welcome__grid"
                                 >
-                                    <div class="welcome-card__top">
-                                        <span class="welcome-card__name">{{ ws.name }}</span>
-                                        <span class="welcome-card__panels tabular-nums">
-                                            <Layers :size="11" :stroke-width="2" />
-                                            {{ ws.panels.length }} 面板
-                                        </span>
+                                    <div
+                                        v-for="ws in displayWelcomeWorkspaces"
+                                        :key="ws.id"
+                                        role="button"
+                                        tabindex="0"
+                                        class="welcome-card"
+                                        :class="{ 'is-drag-source': draggingWelcomeId === ws.id }"
+                                        @pointerdown="handleWelcomeCardPointerDown($event, ws.id)"
+                                        @click="handleOpenWorkspace(ws.id)"
+                                        @keydown.enter.prevent="handleOpenWorkspace(ws.id)"
+                                        @keydown.space.prevent="handleOpenWorkspace(ws.id)"
+                                    >
+                                        <div class="welcome-card__top">
+                                            <div class="welcome-card__title-group">
+                                                <span
+                                                    v-if="orderedWorkspaces.length > 1"
+                                                    class="welcome-card__drag-handle"
+                                                    aria-hidden="true"
+                                                >
+                                                    <GripVertical :size="13" :stroke-width="1.9" />
+                                                </span>
+                                                <span class="welcome-card__name" :title="ws.name">
+                                                    {{ ws.name }}
+                                                </span>
+                                            </div>
+                                            <span class="welcome-card__panels tabular-nums">
+                                                <Layers :size="11" :stroke-width="2" />
+                                                {{ ws.panels.length }} 面板
+                                            </span>
+                                        </div>
+                                        <div class="welcome-card__bottom">
+                                            <span class="welcome-card__host mono">
+                                                <TerminalIcon :size="12" :stroke-width="1.9" />
+                                                {{ ws.hostAlias }}
+                                            </span>
+                                            <span class="welcome-card__time tabular-nums">
+                                                {{ formatRelativeTime(ws.lastUsedAt) }}
+                                            </span>
+                                        </div>
                                     </div>
-                                    <div class="welcome-card__bottom">
-                                        <span class="welcome-card__host mono">
-                                            <TerminalIcon :size="12" :stroke-width="1.9" />
-                                            {{ ws.hostAlias }}
-                                        </span>
-                                        <span class="welcome-card__time tabular-nums">
-                                            {{ formatRelativeTime(ws.lastUsedAt) }}
-                                        </span>
-                                    </div>
-                                </button>
+                                </TransitionGroup>
                             </div>
                         </section>
 
@@ -194,6 +257,38 @@ onBeforeUnmount(() => {
 
         <WorkspaceModal />
         <HostsDrawer />
+
+        <!-- 拖拽欢迎页工作区卡片时的悬浮跟手预览 -->
+        <Teleport to="body">
+            <div
+                v-if="draggingWelcomeItem"
+                class="welcome-card-ghost"
+                :style="welcomeFloatingStyle"
+                aria-hidden="true"
+            >
+                <div class="welcome-card__top">
+                    <div class="welcome-card__title-group">
+                        <span class="welcome-card__drag-handle is-visible">
+                            <GripVertical :size="13" :stroke-width="1.9" />
+                        </span>
+                        <span class="welcome-card__name">{{ draggingWelcomeItem.name }}</span>
+                    </div>
+                    <span class="welcome-card__panels tabular-nums">
+                        <Layers :size="11" :stroke-width="2" />
+                        {{ draggingWelcomeItem.panels.length }} 面板
+                    </span>
+                </div>
+                <div class="welcome-card__bottom">
+                    <span class="welcome-card__host mono">
+                        <TerminalIcon :size="12" :stroke-width="1.9" />
+                        {{ draggingWelcomeItem.hostAlias }}
+                    </span>
+                    <span class="welcome-card__time tabular-nums">
+                        {{ formatRelativeTime(draggingWelcomeItem.lastUsedAt) }}
+                    </span>
+                </div>
+            </div>
+        </Teleport>
 
         <!-- 删除工作区二次确认弹窗 -->
         <Teleport to="body">
@@ -373,6 +468,10 @@ onBeforeUnmount(() => {
     color: var(--text-muted);
 }
 
+.welcome__section-meta {
+    font-weight: 500;
+}
+
 .welcome__grid {
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
@@ -388,12 +487,28 @@ onBeforeUnmount(() => {
     background-color: var(--bg-card);
     border: 1px solid var(--border-subtle);
     text-align: left;
-    transition: border-color var(--transition-fast), background-color var(--transition-fast);
+    cursor: pointer;
+    transition: border-color var(--transition-fast), background-color var(--transition-fast), opacity var(--transition-fast);
 }
 
-.welcome-card:hover {
+.welcome__grid-wrap:not(.is-reordering) .welcome-card:hover {
     background-color: var(--bg-elevated);
     border-color: var(--accent-border);
+}
+
+.welcome-card.is-drag-source {
+    border-style: dashed;
+    border-color: var(--accent-border);
+    background-color: var(--accent-soft);
+    opacity: 0.42;
+}
+
+.welcome-reorder-move {
+    transition: transform var(--transition-fast);
+}
+
+.welcome-card.is-drag-source.welcome-reorder-move {
+    transition: none;
 }
 
 .welcome-card__top {
@@ -403,6 +518,31 @@ onBeforeUnmount(() => {
     gap: 8px;
 }
 
+.welcome-card__title-group {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    min-width: 0;
+}
+
+.welcome-card__drag-handle {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    margin-left: -4px;
+    color: var(--text-muted);
+    opacity: 0.35;
+    cursor: grab;
+    flex-shrink: 0;
+    transition: opacity var(--transition-fast), color var(--transition-fast);
+}
+
+.welcome-card:hover .welcome-card__drag-handle,
+.welcome-card:focus-visible .welcome-card__drag-handle,
+.welcome-card__drag-handle.is-visible {
+    opacity: 0.9;
+}
+
 .welcome-card__name {
     font-size: 13.5px;
     font-weight: 600;
@@ -410,6 +550,24 @@ onBeforeUnmount(() => {
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+}
+
+.welcome-card-ghost {
+    position: fixed;
+    top: 0;
+    left: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 12px 14px;
+    border-radius: var(--radius-md);
+    background-color: var(--bg-elevated);
+    border: 1px solid var(--accent);
+    box-shadow: var(--shadow-overlay);
+    opacity: 0.96;
+    pointer-events: none;
+    z-index: 90;
+    will-change: transform;
 }
 
 .welcome-card__panels {

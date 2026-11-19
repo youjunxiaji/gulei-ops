@@ -1,21 +1,53 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
-import { Copy, Pencil, Plus, Search, Server, Trash2, X } from '@lucide/vue';
-import { workspaceStore } from '../stores/workspaceStore';
+import { Copy, GripVertical, Pencil, Plus, Search, Server, Trash2, X } from '@lucide/vue';
+import {
+    SIDEBAR_MAX_WIDTH,
+    SIDEBAR_MIN_WIDTH,
+    workspaceStore,
+} from '../stores/workspaceStore';
 import { WorkspaceConfig } from '../types/ops';
+import { ReorderAxis } from '../types/ui';
 import { formatRelativeTime } from '../utils/format';
+import { usePointerReorder } from '../utils/usePointerReorder';
+
+const RESIZE_KEYBOARD_STEP_PX = 12;
 
 const nowTick = ref<number>(Date.now());
+const sidebarListRef = ref<HTMLElement | null>(null);
+const resizingSidebar = ref<boolean>(false);
+
 let relativeTimer: ReturnType<typeof setInterval> | null = null;
+let resizeStartX = 0;
+let resizeStartWidth = 0;
 
 const collapsed = computed(() => workspaceStore.state.sidebarCollapsed);
+const sidebarWidth = computed(() => workspaceStore.state.sidebarWidth);
 const hostsCount = computed(() => workspaceStore.state.hosts.length);
-const sortedWorkspaces = workspaceStore.sortedWorkspaces;
+const filteredWorkspaces = workspaceStore.filteredWorkspaces;
 const activeWorkspaceId = computed(() => workspaceStore.state.activeWorkspaceId);
 const searchQuery = computed({
     get: () => workspaceStore.state.searchQuery,
     set: (value: string) => {
         workspaceStore.state.searchQuery = value;
+    },
+});
+
+const {
+    displayItems: displayWorkspaces,
+    draggingId,
+    draggingItem,
+    isDragging: isReordering,
+    floatingStyle,
+    handleItemPointerDown,
+    consumeSuppressedClick,
+} = usePointerReorder({
+    getItems: () => filteredWorkspaces.value,
+    containerRef: sidebarListRef,
+    itemSelector: '.sidebar__item',
+    axis: ReorderAxis.Vertical,
+    onCommit: (orderedIds: string[]) => {
+        void workspaceStore.reorderWorkspaces(orderedIds);
     },
 });
 
@@ -33,6 +65,9 @@ const handleCreateWorkspace = (): void => {
 };
 
 const handleOpenWorkspace = (workspaceId: string): void => {
+    if (consumeSuppressedClick()) {
+        return;
+    }
     void workspaceStore.openWorkspace(workspaceId);
 };
 
@@ -52,13 +87,84 @@ const handleClearSearch = (): void => {
     searchQuery.value = '';
 };
 
+const handleSidebarResizeMove = (event: PointerEvent): void => {
+    if (!resizingSidebar.value) {
+        return;
+    }
+    const deltaX = event.clientX - resizeStartX;
+    workspaceStore.setSidebarWidth(resizeStartWidth + deltaX, false);
+};
+
+const stopSidebarResize = (persist: boolean): void => {
+    if (!resizingSidebar.value) {
+        return;
+    }
+    resizingSidebar.value = false;
+    if (persist) {
+        workspaceStore.setSidebarWidth(sidebarWidth.value, true);
+    }
+    document.body.style.cursor = '';
+    document.body.style.userSelect = '';
+    window.removeEventListener('pointermove', handleSidebarResizeMove);
+    window.removeEventListener('pointerup', handleSidebarResizeEnd);
+    window.removeEventListener('pointercancel', handleSidebarResizeCancel);
+};
+
+const handleSidebarResizeEnd = (): void => {
+    stopSidebarResize(true);
+};
+
+const handleSidebarResizeCancel = (): void => {
+    stopSidebarResize(true);
+};
+
+const startSidebarResize = (event: PointerEvent): void => {
+    if (event.button !== 0 || collapsed.value) {
+        return;
+    }
+    event.preventDefault();
+    resizeStartX = event.clientX;
+    resizeStartWidth = sidebarWidth.value;
+    resizingSidebar.value = true;
+    document.body.style.cursor = 'col-resize';
+    document.body.style.userSelect = 'none';
+
+    window.addEventListener('pointermove', handleSidebarResizeMove);
+    window.addEventListener('pointerup', handleSidebarResizeEnd);
+    window.addEventListener('pointercancel', handleSidebarResizeCancel);
+};
+
+const handleResetSidebarWidth = (): void => {
+    workspaceStore.resetSidebarWidth();
+};
+
+const handleResizerKeyDown = (event: KeyboardEvent): void => {
+    if (event.key === 'ArrowLeft') {
+        event.preventDefault();
+        workspaceStore.setSidebarWidth(sidebarWidth.value - RESIZE_KEYBOARD_STEP_PX, true);
+    } else if (event.key === 'ArrowRight') {
+        event.preventDefault();
+        workspaceStore.setSidebarWidth(sidebarWidth.value + RESIZE_KEYBOARD_STEP_PX, true);
+    } else if (event.key === 'Home') {
+        event.preventDefault();
+        workspaceStore.resetSidebarWidth();
+    }
+};
+
+const handleWindowResize = (): void => {
+    workspaceStore.setSidebarWidth(sidebarWidth.value, false);
+};
+
 onMounted(() => {
     relativeTimer = setInterval(() => {
         nowTick.value = Date.now();
     }, 30000);
+    window.addEventListener('resize', handleWindowResize);
 });
 
 onBeforeUnmount(() => {
+    stopSidebarResize(false);
+    window.removeEventListener('resize', handleWindowResize);
     if (relativeTimer) {
         clearInterval(relativeTimer);
         relativeTimer = null;
@@ -69,7 +175,11 @@ onBeforeUnmount(() => {
 <template>
     <aside
         class="sidebar"
-        :class="{ 'is-collapsed': collapsed }"
+        :class="{
+            'is-collapsed': collapsed,
+            'is-resizing': resizingSidebar,
+        }"
+        :style="{ '--sidebar-current-width': `${sidebarWidth}px` }"
         :aria-hidden="collapsed"
         aria-label="工作区侧边栏"
     >
@@ -126,12 +236,17 @@ onBeforeUnmount(() => {
 
             <div class="sidebar__section-label">
                 <span>工作区</span>
-                <span class="sidebar__section-count tabular-nums">{{ sortedWorkspaces.length }}</span>
+                <span class="sidebar__section-count tabular-nums">{{ displayWorkspaces.length }}</span>
             </div>
 
-            <div class="sidebar__list" role="list">
+            <div
+                ref="sidebarListRef"
+                class="sidebar__list"
+                :class="{ 'is-reordering': isReordering }"
+                role="list"
+            >
                 <div
-                    v-if="sortedWorkspaces.length === 0"
+                    v-if="displayWorkspaces.length === 0"
                     class="sidebar__empty"
                 >
                     <p v-if="searchQuery">未找到匹配的工作区</p>
@@ -141,86 +256,156 @@ onBeforeUnmount(() => {
                     </span>
                 </div>
 
-                <div
-                    v-for="ws in sortedWorkspaces"
-                    :key="ws.id"
-                    role="listitem"
-                    tabindex="0"
-                    class="sidebar__item"
-                    :class="{
-                        'is-active': ws.id === activeWorkspaceId,
-                        'is-open': workspaceStore.isWorkspaceOpen(ws.id),
-                    }"
-                    @click="handleOpenWorkspace(ws.id)"
-                    @keydown.enter.prevent="handleOpenWorkspace(ws.id)"
-                    @keydown.space.prevent="handleOpenWorkspace(ws.id)"
+                <TransitionGroup
+                    v-else
+                    name="sidebar-reorder"
+                    tag="div"
+                    class="sidebar__list-inner"
                 >
-                    <div class="sidebar__item-top">
-                        <span
-                            class="sidebar__item-dot"
-                            :class="{ 'is-online': workspaceStore.isWorkspaceOpen(ws.id) }"
-                            :title="workspaceStore.isWorkspaceOpen(ws.id) ? '已打开' : '未打开'"
-                        />
-                        <span class="sidebar__item-name" :title="ws.name">{{ ws.name }}</span>
+                    <div
+                        v-for="ws in displayWorkspaces"
+                        :key="ws.id"
+                        role="listitem"
+                        tabindex="0"
+                        class="sidebar__item"
+                        :class="{
+                            'is-active': ws.id === activeWorkspaceId,
+                            'is-open': workspaceStore.isWorkspaceOpen(ws.id),
+                            'is-drag-source': draggingId === ws.id,
+                        }"
+                        @pointerdown="handleItemPointerDown($event, ws.id)"
+                        @click="handleOpenWorkspace(ws.id)"
+                        @keydown.enter.prevent="handleOpenWorkspace(ws.id)"
+                        @keydown.space.prevent="handleOpenWorkspace(ws.id)"
+                    >
+                        <div class="sidebar__item-top">
+                            <span
+                                v-if="displayWorkspaces.length > 1"
+                                class="sidebar__drag-handle"
+                                aria-hidden="true"
+                            >
+                                <GripVertical :size="12" :stroke-width="1.9" />
+                            </span>
+                            <span
+                                class="sidebar__item-dot"
+                                :class="{ 'is-online': workspaceStore.isWorkspaceOpen(ws.id) }"
+                                :title="workspaceStore.isWorkspaceOpen(ws.id) ? '已打开' : '未打开'"
+                            />
+                            <span class="sidebar__item-name" :title="ws.name">{{ ws.name }}</span>
 
-                        <div class="sidebar__item-actions">
-                            <button
-                                type="button"
-                                class="ops-icon-btn sidebar__mini-btn"
-                                aria-label="编辑工作区"
-                                title="编辑"
-                                @click.stop="handleEditWorkspace(ws)"
-                            >
-                                <Pencil :size="12" :stroke-width="1.9" />
-                            </button>
-                            <button
-                                type="button"
-                                class="ops-icon-btn sidebar__mini-btn"
-                                aria-label="复制工作区"
-                                title="复制"
-                                @click.stop="handleDuplicateWorkspace(ws)"
-                            >
-                                <Copy :size="12" :stroke-width="1.9" />
-                            </button>
-                            <button
-                                type="button"
-                                class="ops-icon-btn ops-icon-btn--danger sidebar__mini-btn"
-                                aria-label="删除工作区"
-                                title="删除"
-                                @click.stop="handleRequestDelete(ws)"
-                            >
-                                <Trash2 :size="12" :stroke-width="1.9" />
-                            </button>
+                            <div class="sidebar__item-actions">
+                                <button
+                                    type="button"
+                                    class="ops-icon-btn sidebar__mini-btn"
+                                    aria-label="编辑工作区"
+                                    title="编辑"
+                                    @click.stop="handleEditWorkspace(ws)"
+                                >
+                                    <Pencil :size="12" :stroke-width="1.9" />
+                                </button>
+                                <button
+                                    type="button"
+                                    class="ops-icon-btn sidebar__mini-btn"
+                                    aria-label="复制工作区"
+                                    title="复制"
+                                    @click.stop="handleDuplicateWorkspace(ws)"
+                                >
+                                    <Copy :size="12" :stroke-width="1.9" />
+                                </button>
+                                <button
+                                    type="button"
+                                    class="ops-icon-btn ops-icon-btn--danger sidebar__mini-btn"
+                                    aria-label="删除工作区"
+                                    title="删除"
+                                    @click.stop="handleRequestDelete(ws)"
+                                >
+                                    <Trash2 :size="12" :stroke-width="1.9" />
+                                </button>
+                            </div>
+                        </div>
+
+                        <div class="sidebar__item-meta">
+                            <span class="sidebar__item-host mono" :title="ws.hostAlias">
+                                {{ ws.hostAlias }}
+                            </span>
+                            <span class="sidebar__item-tag tabular-nums">
+                                {{ ws.panels.length }} 面板
+                            </span>
+                            <span class="sidebar__item-time tabular-nums">
+                                {{ getRelativeUsedLabel(ws.lastUsedAt) }}
+                            </span>
                         </div>
                     </div>
-
-                    <div class="sidebar__item-meta">
-                        <span class="sidebar__item-host mono" :title="ws.hostAlias">
-                            {{ ws.hostAlias }}
-                        </span>
-                        <span class="sidebar__item-tag tabular-nums">
-                            {{ ws.panels.length }} 面板
-                        </span>
-                        <span class="sidebar__item-time tabular-nums">
-                            {{ getRelativeUsedLabel(ws.lastUsedAt) }}
-                        </span>
-                    </div>
-                </div>
+                </TransitionGroup>
             </div>
         </div>
     </aside>
+
+    <!-- 左侧导航栏右缘拖拽调宽手柄 -->
+    <div
+        v-show="!collapsed"
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="拖动调整导航栏宽度"
+        :aria-valuemin="SIDEBAR_MIN_WIDTH"
+        :aria-valuemax="SIDEBAR_MAX_WIDTH"
+        :aria-valuenow="sidebarWidth"
+        tabindex="0"
+        title="拖动调整宽度，双击恢复默认"
+        class="sidebar-resizer"
+        :class="{ 'is-active': resizingSidebar }"
+        @pointerdown="startSidebarResize"
+        @dblclick="handleResetSidebarWidth"
+        @keydown="handleResizerKeyDown"
+    >
+        <span class="sidebar-resizer__bar" />
+    </div>
+
+    <!-- 拖拽工作区条目时的悬浮跟手预览 -->
+    <Teleport to="body">
+        <div
+            v-if="draggingItem"
+            class="sidebar-item-ghost"
+            :style="floatingStyle"
+            aria-hidden="true"
+        >
+            <div class="sidebar__item-top">
+                <span class="sidebar__drag-handle is-visible">
+                    <GripVertical :size="12" :stroke-width="1.9" />
+                </span>
+                <span
+                    class="sidebar__item-dot"
+                    :class="{ 'is-online': workspaceStore.isWorkspaceOpen(draggingItem.id) }"
+                />
+                <span class="sidebar__item-name">{{ draggingItem.name }}</span>
+            </div>
+            <div class="sidebar__item-meta">
+                <span class="sidebar__item-host mono">{{ draggingItem.hostAlias }}</span>
+                <span class="sidebar__item-tag tabular-nums">
+                    {{ draggingItem.panels.length }} 面板
+                </span>
+                <span class="sidebar__item-time tabular-nums">
+                    {{ getRelativeUsedLabel(draggingItem.lastUsedAt) }}
+                </span>
+            </div>
+        </div>
+    </Teleport>
 </template>
 
 <style scoped>
 .sidebar {
-    width: var(--sidebar-width);
-    min-width: var(--sidebar-width);
+    width: var(--sidebar-current-width, var(--sidebar-width));
+    min-width: var(--sidebar-current-width, var(--sidebar-width));
     height: 100%;
     background-color: var(--bg-chrome);
     border-right: 1px solid var(--border-subtle);
     overflow: hidden;
     flex-shrink: 0;
     transition: width var(--transition-base), min-width var(--transition-base), border-color var(--transition-base);
+}
+
+.sidebar.is-resizing {
+    transition: none;
 }
 
 .sidebar.is-collapsed {
@@ -232,9 +417,44 @@ onBeforeUnmount(() => {
 .sidebar__inner {
     display: flex;
     flex-direction: column;
-    width: var(--sidebar-width);
+    width: var(--sidebar-current-width, var(--sidebar-width));
     height: 100%;
     padding: 12px 10px 10px;
+}
+
+.sidebar-resizer {
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex: 0 0 6px;
+    width: 6px;
+    height: 100%;
+    margin-left: -3px;
+    margin-right: -3px;
+    cursor: col-resize;
+    touch-action: none;
+    z-index: 15;
+}
+
+.sidebar-resizer__bar {
+    width: 2px;
+    height: 36px;
+    border-radius: 999px;
+    background-color: transparent;
+    transition: height var(--transition-fast), background-color var(--transition-fast), box-shadow var(--transition-fast);
+}
+
+.sidebar-resizer:hover .sidebar-resizer__bar,
+.sidebar-resizer:focus-visible .sidebar-resizer__bar {
+    height: 72px;
+    background-color: var(--accent-border);
+}
+
+.sidebar-resizer.is-active .sidebar-resizer__bar {
+    height: 100%;
+    background-color: var(--accent);
+    box-shadow: 0 0 8px var(--accent-border);
 }
 
 .sidebar__header {
@@ -356,13 +576,16 @@ onBeforeUnmount(() => {
 }
 
 .sidebar__list {
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
     flex: 1 1 auto;
     min-height: 0;
     overflow-y: auto;
     padding-right: 2px;
+}
+
+.sidebar__list-inner {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
 }
 
 .sidebar__empty {
@@ -392,10 +615,10 @@ onBeforeUnmount(() => {
     border: 1px solid transparent;
     background-color: transparent;
     cursor: pointer;
-    transition: background-color var(--transition-fast), border-color var(--transition-fast);
+    transition: background-color var(--transition-fast), border-color var(--transition-fast), opacity var(--transition-fast);
 }
 
-.sidebar__item:hover {
+.sidebar__list:not(.is-reordering) .sidebar__item:hover {
     background-color: var(--bg-hover);
     border-color: var(--border-subtle);
 }
@@ -416,11 +639,45 @@ onBeforeUnmount(() => {
     background-color: var(--accent);
 }
 
+.sidebar__item.is-drag-source {
+    border-style: dashed;
+    border-color: var(--accent-border);
+    background-color: var(--accent-soft);
+    opacity: 0.42;
+}
+
+.sidebar-reorder-move {
+    transition: transform var(--transition-fast);
+}
+
+.sidebar__item.is-drag-source.sidebar-reorder-move {
+    transition: none;
+}
+
 .sidebar__item-top {
     display: flex;
     align-items: center;
-    gap: 7px;
+    gap: 6px;
     min-height: 20px;
+}
+
+.sidebar__drag-handle {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 12px;
+    margin-left: -3px;
+    color: var(--text-muted);
+    opacity: 0.32;
+    cursor: grab;
+    flex-shrink: 0;
+    transition: opacity var(--transition-fast), color var(--transition-fast);
+}
+
+.sidebar__item:hover .sidebar__drag-handle,
+.sidebar__item:focus-within .sidebar__drag-handle,
+.sidebar__drag-handle.is-visible {
+    opacity: 0.85;
 }
 
 .sidebar__item-dot {
@@ -456,8 +713,8 @@ onBeforeUnmount(() => {
     transition: opacity var(--transition-fast);
 }
 
-.sidebar__item:hover .sidebar__item-actions,
-.sidebar__item:focus-within .sidebar__item-actions {
+.sidebar__list:not(.is-reordering) .sidebar__item:hover .sidebar__item-actions,
+.sidebar__list:not(.is-reordering) .sidebar__item:focus-within .sidebar__item-actions {
     opacity: 1;
     pointer-events: auto;
 }
@@ -474,14 +731,16 @@ onBeforeUnmount(() => {
     padding-left: 13px;
     font-size: 11px;
     color: var(--text-muted);
+    min-width: 0;
 }
 
 .sidebar__item-host {
+    flex: 0 1 auto;
+    min-width: 0;
     color: var(--text-secondary);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
-    max-width: 82px;
 }
 
 .sidebar__item-tag {
@@ -499,5 +758,23 @@ onBeforeUnmount(() => {
     font-size: 10.5px;
     color: var(--text-muted);
     flex-shrink: 0;
+}
+
+.sidebar-item-ghost {
+    position: fixed;
+    top: 0;
+    left: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 8px 9px;
+    border-radius: var(--radius-sm);
+    background-color: var(--bg-elevated);
+    border: 1px solid var(--accent);
+    box-shadow: var(--shadow-overlay);
+    opacity: 0.96;
+    pointer-events: none;
+    z-index: 90;
+    will-change: transform;
 }
 </style>

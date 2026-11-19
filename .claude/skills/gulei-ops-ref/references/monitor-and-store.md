@@ -23,4 +23,4 @@
 
 - 存储路径为 Tauri `app_config_dir` 下的 `workspaces.json`（macOS 位于 `~/Library/Application Support/com.gulei.ops/workspaces.json`），文件根结构为 `WorkspaceConfig[]` JSON 数组。
 - `WorkspaceStore` 使用互斥锁保护并发读写，序列化采用 4 空格缩进的 `PrettyFormatter`，先写同目录 `workspaces.json.tmp` 再 `rename` 原子替换，防止异常退出损坏配置。
-- 新增工作区或新增面板传入空 `id` 时自动分配 UUID v4；`update_panel_ratios` 仅接受有限正数比例；`touch` 更新 `lastUsedAt` 毫秒时间戳并返回更新后的工作区对象。
+- 新增工作区或新增面板传入空 `id` 时自动分配 UUID v4；`update_panel_ratios` 仅接受有限正数比例；`reorder` 按传入 ID 顺序重排数组并保留未列出的已有工作区原相对顺序；`touch` 更新 `lastUsedAt` 毫秒时间戳并返回更新后的工作区对象。

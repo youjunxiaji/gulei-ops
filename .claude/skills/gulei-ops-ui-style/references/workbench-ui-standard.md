@@ -19,7 +19,8 @@
 
 - 主窗口在 `src-tauri/tauri.conf.json` 使用 macOS `titleBarStyle: "Overlay"` + `hiddenTitle: true`。
 - `TopTabBar.vue` 左侧预留 `78px` 避让红绿灯按钮；仅空白拖拽区域设置 `data-tauri-drag-region`，所有标签、关闭按钮与工具按钮均不可被拖拽区域吞掉点击事件。
-- 左侧边栏宽 `236px` 可平滑收起，折叠状态持久化在 `localStorage` 键 `gulei-ops:sidebar-collapsed`。
+- 左侧边栏默认宽 `236px`，右缘提供拖拽调宽分隔条（范围 `180px`~`460px`，且受当前窗口宽度 45% 夹紧，双击或按 `Home` 恢复默认）并支持平滑收起；宽度与折叠状态分别持久化在 `localStorage` 键 `gulei-ops:sidebar-width` 与 `gulei-ops:sidebar-collapsed`。
+- 右侧欢迎页工作区卡片网格与左侧侧边栏工作区列表均通过 Pointer Events（`src/utils/usePointerReorder.ts`）支持拖拽排序，保持 `workspaces.json` 中的自定义顺序且不因点击打开重新按 `lastUsedAt` 跳动。
 - 全局快捷键：`Cmd+B` 切换侧边栏，`Cmd+N` 打开新建工作区弹窗；在终端聚焦时经 `attachCustomKeyEventHandler` 放行，不被终端吞掉。
 
 ## 三、保活分屏与终端面板

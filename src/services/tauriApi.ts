@@ -40,6 +40,10 @@ export const updatePanelRatios = (
     ratios: Record<string, number>,
 ): Promise<void> => invoke<void>('update_panel_ratios', { workspaceId, ratios });
 
+// 持久化工作区自定义排列顺序
+export const reorderWorkspaces = (workspaceIds: string[]): Promise<WorkspaceConfig[]> =>
+    invoke<WorkspaceConfig[]>('reorder_workspaces', { workspaceIds });
+
 // 更新工作区最近使用时间
 export const touchWorkspace = (workspaceId: string): Promise<WorkspaceConfig> =>
     invoke<WorkspaceConfig>('touch_workspace', { workspaceId });

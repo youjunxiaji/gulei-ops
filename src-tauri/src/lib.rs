@@ -60,6 +60,14 @@ fn update_panel_ratios(
 }
 
 #[tauri::command]
+fn reorder_workspaces(
+    state: State<'_, AppState>,
+    workspace_ids: Vec<String>,
+) -> Result<Vec<WorkspaceConfig>, String> {
+    state.workspace_store.reorder(&workspace_ids)
+}
+
+#[tauri::command]
 fn touch_workspace(
     state: State<'_, AppState>,
     workspace_id: String,
@@ -211,6 +219,7 @@ pub fn run() {
             save_workspace,
             delete_workspace,
             update_panel_ratios,
+            reorder_workspaces,
             touch_workspace,
             open_terminal,
             write_terminal,
