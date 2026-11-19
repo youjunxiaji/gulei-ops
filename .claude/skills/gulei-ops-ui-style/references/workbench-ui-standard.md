@@ -1,17 +1,18 @@
-# 深色运维工作台界面标准
+# 运维工作台界面标准
 
-`gulei-ops` 面向 macOS 桌面键鼠高频操作，采用高密度深色终端工作台风格。
-视觉变量全部维护在 `src/styles/tokens.css`，全局复位与交互辅助类在 `src/styles/global.css`。
+`gulei-ops` 面向 macOS 桌面键鼠高频操作，采用高密度运维终端工作台风格，默认跟随系统外观在暗色与浅色间自动切换（不提供应用内手动切换按钮）。
+视觉变量全部维护在 `src/styles/tokens.css`（`:root` 为暗色，`@media (prefers-color-scheme: light)` 为浅色），全局复位与交互辅助类在 `src/styles/global.css`，终端 `xterm.js` 浅/暗配色与系统主题监听维护在 `src/stores/themeStore.ts`。
 
 ## 一、设计令牌速查
 
-| 维度 | 令牌 | 当前值 / 用途 |
+| 维度 | 令牌 | 暗色 / 浅色用途说明 |
 |---|---|---|
-| 背景层级 | `--bg-canvas` / `--bg-chrome` / `--bg-panel` / `--bg-terminal` / `--bg-card` | `#0B0F17` → `#111622` → `#141A26` → `#0F141F` → `#182030` |
-| 文本层级 | `--text-primary` / `--text-secondary` / `--text-muted` | `#F1F5F9` / `#94A3B8` / `#64748B` |
-| 品牌与聚焦 | `--accent` / `--accent-soft` / `--accent-border` | 暖琥珀橙 `#F59E0B`，用于当前聚焦面板边框、主 CTA 与实时曲线 |
-| 状态语义 | `--status-online` / `--status-warn` / `--status-danger` | `#22C55E`（已连接/UP）/ `#F59E0B`（连接中/需密码）/ `#EF4444`（异常或负载 ≥85%） |
-| 边框 | `--border-subtle` / `--border-strong` | 细低对比边框，区分区域而不刺眼 |
+| 背景层级 | `--bg-canvas` / `--bg-chrome` / `--bg-panel` / `--bg-terminal` / `--bg-card` / `--bg-input` | 暗色 `#0B0F17`→`#182030` 深石板蓝阶梯；浅色 `#E9EEF5`→`#FFFFFF` 清爽冷灰阶梯 |
+| 辅助表面与遮罩 | `--bg-subtle` / `--bg-surface-muted` / `--bg-track` / `--bg-backdrop` / `--bg-pane-overlay` / `--bg-floating` | 统一承载标签底、监控子卡片、进度槽、弹窗遮罩与重连浮条，禁止在组件中写裸 `rgba(...)` |
+| 文本层级 | `--text-primary` / `--text-secondary` / `--text-muted` / `--text-on-accent` / `--text-danger-soft` | 保证暗色与浅色背景下的正文、弱化信息、主按钮文字与错误提示均满足可读对比度 |
+| 品牌与聚焦 | `--accent` / `--accent-hover` / `--accent-soft` / `--accent-border` | 暖琥珀橙（暗色 `#F59E0B` / 浅色 `#D97706`），用于当前聚焦面板边框、主 CTA 与实时曲线 |
+| 状态语义 | `--status-online` / `--status-warn` / `--status-danger` / `--status-info` | 在浅色模式下同步加深，确保绿/琥珀/红/青文字与曲线在白底上清晰可辨 |
+| 边框与图表线 | `--border-subtle` / `--border-faint` / `--border-strong` / `--chart-grid` / `--chart-crosshair` | 随浅/暗模式自动调整透明度与色相，区分区域而不刺眼 |
 | 尺寸 | `--topbar-height` / `--sidebar-width` / `--pane-header-height` | `40px` / `236px` / `34px` |
 
 ## 二、窗口与整体布局
@@ -28,13 +29,14 @@
 - `TerminalPane.vue` 规范：
     - 字体使用内嵌 `GuleiNerdMono`（`src/styles/fonts.css`，打包 `HackNerdFontMono-Regular.ttf` / `Bold.ttf`）并回退 `PingFang SC`，初始化 `XTerm` 前必须先 `await ensureTerminalFontsLoaded()`；
     - 优先挂载 `WebglAddon` 并监听 `onContextLoss` 安全降级回默认渲染器；
+    - 监听 `themeStore.theme` 变化，实时更新 `terminal.options.theme` 并调用 `clearTextureAtlas()` 与 `refresh()` 重绘（隐藏工作区切回可见时补刷）；
     - 快捷键：`Cmd+C` 有选区复制、无选区透传，`Cmd+V` 返回 `false` 交给 WKWebView 原生粘贴事件避免重复粘贴，`Cmd+K` 清屏；
     - 连接失败或断线时在面板内展示紧凑重连条，需密钥密码时展示内联解锁表单并同步解锁同主机其他面板。
 
 ## 四、实时监控与折线图
 
 - `MonitorPane.vue` 顶部明确标注主机连接字符串、实时/已暂停/陈旧状态徽标与最近更新时间（`HH:MM:SS`），提供暂停/恢复、手动刷新与最大化按钮。
-- 4 张卡片（CPU、内存、磁盘挂载点切换、网络接口）的所有百分比、负载、容量、速率均使用 `.tabular-nums` 等宽数字，高负载（默认 ≥85%）时曲线与数值自动切换为 `--status-danger`。
+- 4 张卡片（CPU、内存、全部磁盘挂载点列表、网络接口）的所有百分比、负载、容量、速率均使用 `.tabular-nums` 等宽数字，高负载（默认 ≥85%）时曲线、进度条与数值自动切换为 `--status-danger`。
 - `SparklineChart.vue` 保持零第三方图表依赖，提供参考虚线、时间刻度与悬停十字准星读数。
 
 ## 五、基准文件与审查清单

@@ -396,7 +396,7 @@ onBeforeUnmount(() => {
 }
 
 .sidebar__item:hover {
-    background-color: rgba(148, 163, 184, 0.07);
+    background-color: var(--bg-hover);
     border-color: var(--border-subtle);
 }
 
@@ -427,13 +427,13 @@ onBeforeUnmount(() => {
     width: 6px;
     height: 6px;
     border-radius: 50%;
-    background-color: rgba(148, 163, 184, 0.25);
+    background-color: var(--dot-idle);
     flex-shrink: 0;
 }
 
 .sidebar__item-dot.is-online {
     background-color: var(--status-online);
-    box-shadow: 0 0 6px rgba(34, 197, 94, 0.55);
+    box-shadow: 0 0 6px var(--status-online-glow);
 }
 
 .sidebar__item-name {
@@ -487,7 +487,7 @@ onBeforeUnmount(() => {
 .sidebar__item-tag {
     padding: 1px 5px;
     border-radius: var(--radius-xs);
-    background-color: rgba(148, 163, 184, 0.1);
+    background-color: var(--bg-subtle);
     color: var(--text-secondary);
     font-size: 10.5px;
     flex-shrink: 0;

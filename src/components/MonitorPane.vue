@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { Channel } from '@tauri-apps/api/core';
 import {
     Activity,
@@ -83,8 +83,6 @@ const latestSnapshot = ref<MonitorSnapshot | null>(null);
 
 const cpuHistory = ref<SparklinePoint[]>([]);
 const memHistory = ref<SparklinePoint[]>([]);
-const diskHistoryMap = reactive<Record<string, SparklinePoint[]>>({});
-const selectedMount = ref<string>('');
 
 const passphraseValue = ref<string>('');
 const passphraseError = ref<string>('');
@@ -139,27 +137,10 @@ const statusPill = computed<{ label: string; toneClass: string }>(() => {
 
 const disks = computed<DiskMetric[]>(() => latestSnapshot.value?.disks ?? []);
 
-const activeDisk = computed<DiskMetric | null>(() => {
-    if (disks.value.length === 0) {
-        return null;
-    }
-    const found = disks.value.find((disk) => disk.mountPoint === selectedMount.value);
-    return found ?? disks.value[0];
-});
-
-const activeDiskHistory = computed<SparklinePoint[]>(() => {
-    const mount = activeDisk.value?.mountPoint;
-    if (!mount) {
-        return [];
-    }
-    return diskHistoryMap[mount] ?? [];
-});
-
 const networks = computed(() => latestSnapshot.value?.networks ?? []);
 
 const cpuUsage = computed<number>(() => latestSnapshot.value?.cpuUsagePercent ?? 0);
 const memUsage = computed<number>(() => latestSnapshot.value?.memUsagePercent ?? 0);
-const diskUsage = computed<number>(() => activeDisk.value?.usagePercent ?? 0);
 
 const getUsageToneClass = (percent: number): string => {
     if (percent >= DANGER_THRESHOLD) {
@@ -194,22 +175,6 @@ const ingestSnapshot = (snapshot: MonitorSnapshot): void => {
         timestampMs: ts,
         value: snapshot.memUsagePercent,
     });
-
-    for (const disk of snapshot.disks) {
-        const existing = diskHistoryMap[disk.mountPoint] ?? [];
-        diskHistoryMap[disk.mountPoint] = pushPoint(existing, {
-            timestampMs: ts,
-            value: disk.usagePercent,
-        });
-    }
-
-    if (
-        !selectedMount.value ||
-        !snapshot.disks.some((disk) => disk.mountPoint === selectedMount.value)
-    ) {
-        const rootDisk = snapshot.disks.find((disk) => disk.mountPoint === '/');
-        selectedMount.value = rootDisk?.mountPoint ?? snapshot.disks[0]?.mountPoint ?? '';
-    }
 };
 
 const stopActiveMonitor = async (): Promise<void> => {
@@ -439,11 +404,7 @@ watch(
         if (nextHost !== prevHost) {
             cpuHistory.value = [];
             memHistory.value = [];
-            Object.keys(diskHistoryMap).forEach((key) => {
-                delete diskHistoryMap[key];
-            });
             latestSnapshot.value = null;
-            selectedMount.value = '';
             void connect();
         } else if (nextInterval !== prevInterval) {
             void connect();
@@ -632,60 +593,56 @@ onBeforeUnmount(() => {
                     />
                 </article>
 
-                <!-- 3. 磁盘使用率 -->
+                <!-- 3. 磁盘使用 -->
                 <article class="metric-card">
                     <div class="metric-card__head">
                         <div class="metric-card__label">
                             <HardDrive :size="14" :stroke-width="1.9" />
-                            <span>磁盘使用率</span>
+                            <span>磁盘使用</span>
                         </div>
-                        <div class="metric-card__head-right">
-                            <select
-                                v-if="disks.length > 0"
-                                v-model="selectedMount"
-                                class="ops-select disk-select mono"
-                                aria-label="选择磁盘挂载点"
-                            >
-                                <option
-                                    v-for="disk in disks"
-                                    :key="disk.mountPoint"
-                                    :value="disk.mountPoint"
-                                >
-                                    {{ disk.mountPoint }}
-                                </option>
-                            </select>
-                            <span
-                                class="metric-card__value tabular-nums mono"
-                                :class="getUsageToneClass(diskUsage)"
-                            >
-                                {{ activeDisk ? `${diskUsage.toFixed(1)}%` : '--' }}
-                            </span>
-                        </div>
+                        <span class="metric-card__count tabular-nums">
+                            {{ disks.length }} 个挂载点
+                        </span>
                     </div>
 
-                    <div class="metric-card__subrow">
-                        <span
-                            class="metric-card__fs mono"
-                            :title="activeDisk?.filesystem || ''"
+                    <div v-if="disks.length === 0" class="list-empty">
+                        暂无磁盘挂载数据
+                    </div>
+
+                    <div v-else class="disk-list">
+                        <div
+                            v-for="disk in disks"
+                            :key="disk.mountPoint"
+                            class="disk-row"
+                            :title="`${disk.mountPoint} (${disk.filesystem})`"
                         >
-                            {{ activeDisk?.filesystem || '等待磁盘信息' }}
-                        </span>
-                        <span class="metric-card__detail tabular-nums mono">
-                            <template v-if="activeDisk">
-                                {{ formatStorageBytes(activeDisk.usedBytes) }} /
-                                {{ formatStorageBytes(activeDisk.totalBytes) }}
-                            </template>
-                            <template v-else>-- / --</template>
-                        </span>
-                    </div>
+                            <div class="disk-row__top">
+                                <span class="disk-row__mount mono">{{ disk.mountPoint }}</span>
+                                <span
+                                    class="disk-row__pct mono tabular-nums"
+                                    :class="getUsageToneClass(disk.usagePercent)"
+                                >
+                                    {{ disk.usagePercent.toFixed(1) }}%
+                                </span>
+                            </div>
 
-                    <SparklineChart
-                        :points="activeDiskHistory"
-                        :max-value="100"
-                        unit="%"
-                        :danger-threshold="DANGER_THRESHOLD"
-                        :height="74"
-                    />
+                            <div class="metric-bar" aria-hidden="true">
+                                <div
+                                    class="metric-bar__fill"
+                                    :class="getUsageToneClass(disk.usagePercent)"
+                                    :style="{ width: `${Math.min(100, Math.max(0, disk.usagePercent))}%` }"
+                                />
+                            </div>
+
+                            <div class="disk-row__meta">
+                                <span class="disk-row__fs mono">{{ disk.filesystem }}</span>
+                                <span class="disk-row__size mono tabular-nums">
+                                    {{ formatStorageBytes(disk.usedBytes) }} /
+                                    {{ formatStorageBytes(disk.totalBytes) }}
+                                </span>
+                            </div>
+                        </div>
+                    </div>
                 </article>
 
                 <!-- 4. 网络接口 -->
@@ -700,7 +657,7 @@ onBeforeUnmount(() => {
                         </span>
                     </div>
 
-                    <div v-if="networks.length === 0" class="net-empty">
+                    <div v-if="networks.length === 0" class="list-empty">
                         暂无网卡吞吐数据
                     </div>
 
@@ -912,7 +869,7 @@ onBeforeUnmount(() => {
     gap: 8px;
     height: 28px;
     padding: 0 10px;
-    background-color: rgba(11, 15, 23, 0.45);
+    background-color: var(--bg-surface-muted);
     border-bottom: 1px solid var(--border-subtle);
     flex-shrink: 0;
 }
@@ -967,7 +924,7 @@ onBeforeUnmount(() => {
 }
 
 .monitor-pill.is-muted {
-    background-color: rgba(148, 163, 184, 0.14);
+    background-color: var(--bg-track);
     color: var(--text-secondary);
 }
 
@@ -1010,13 +967,6 @@ onBeforeUnmount(() => {
     gap: 8px;
 }
 
-.metric-card__head-right {
-    display: inline-flex;
-    align-items: center;
-    gap: 8px;
-    min-width: 0;
-}
-
 .metric-card__label {
     display: inline-flex;
     align-items: center;
@@ -1057,15 +1007,6 @@ onBeforeUnmount(() => {
     color: var(--text-secondary);
 }
 
-.metric-card__fs {
-    color: var(--text-muted);
-    font-size: 11px;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    min-width: 0;
-}
-
 .metric-card__detail {
     white-space: nowrap;
     color: var(--text-secondary);
@@ -1084,8 +1025,8 @@ onBeforeUnmount(() => {
     justify-content: space-between;
     padding: 4px 8px;
     border-radius: var(--radius-xs);
-    background-color: rgba(11, 15, 23, 0.55);
-    border: 1px solid rgba(148, 163, 184, 0.08);
+    background-color: var(--bg-surface-muted);
+    border: 1px solid var(--border-faint);
     font-size: 11px;
 }
 
@@ -1103,7 +1044,7 @@ onBeforeUnmount(() => {
     width: 100%;
     height: 4px;
     border-radius: 999px;
-    background-color: rgba(148, 163, 184, 0.14);
+    background-color: var(--bg-track);
     overflow: hidden;
 }
 
@@ -1122,21 +1063,81 @@ onBeforeUnmount(() => {
     background-color: var(--status-danger);
 }
 
-.disk-select {
-    width: auto;
-    min-width: 68px;
-    max-width: 132px;
-    height: 24px;
-    padding: 0 22px 0 8px;
-    font-size: 11px;
-    background-color: var(--bg-canvas);
-}
-
-.net-empty {
+.list-empty {
     padding: 12px 0;
     text-align: center;
     font-size: 11.5px;
     color: var(--text-muted);
+}
+
+.disk-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.disk-row {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    padding: 7px 9px;
+    border-radius: var(--radius-xs);
+    background-color: var(--bg-surface-muted);
+    border: 1px solid var(--border-faint);
+}
+
+.disk-row__top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+.disk-row__mount {
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--text-primary);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    min-width: 0;
+}
+
+.disk-row__pct {
+    font-size: 11.5px;
+    font-weight: 700;
+    color: var(--text-primary);
+    flex-shrink: 0;
+}
+
+.disk-row__pct.is-warn {
+    color: var(--status-warn);
+}
+
+.disk-row__pct.is-danger {
+    color: var(--status-danger);
+}
+
+.disk-row__meta {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 10.5px;
+}
+
+.disk-row__fs {
+    color: var(--text-muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    min-width: 0;
+}
+
+.disk-row__size {
+    color: var(--text-secondary);
+    white-space: nowrap;
+    flex-shrink: 0;
 }
 
 .net-list {
@@ -1152,8 +1153,8 @@ onBeforeUnmount(() => {
     gap: 8px;
     padding: 6px 8px;
     border-radius: var(--radius-xs);
-    background-color: rgba(11, 15, 23, 0.5);
-    border: 1px solid rgba(148, 163, 184, 0.08);
+    background-color: var(--bg-surface-muted);
+    border: 1px solid var(--border-faint);
 }
 
 .net-row__left {
@@ -1178,7 +1179,7 @@ onBeforeUnmount(() => {
     border-radius: var(--radius-xs);
     font-size: 9.5px;
     font-weight: 700;
-    background-color: rgba(148, 163, 184, 0.14);
+    background-color: var(--bg-track);
     color: var(--text-muted);
     flex-shrink: 0;
 }
@@ -1212,7 +1213,7 @@ onBeforeUnmount(() => {
     align-items: center;
     justify-content: center;
     padding: 16px;
-    background-color: rgba(11, 15, 23, 0.78);
+    background-color: var(--bg-pane-overlay);
     backdrop-filter: blur(4px);
     z-index: 6;
 }
@@ -1290,7 +1291,7 @@ onBeforeUnmount(() => {
     gap: 10px;
     padding: 9px 12px;
     border-radius: var(--radius-md);
-    background-color: rgba(24, 32, 48, 0.94);
+    background-color: var(--bg-floating);
     border: 1px solid var(--border-strong);
     box-shadow: var(--shadow-card);
     backdrop-filter: blur(6px);

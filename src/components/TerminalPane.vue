@@ -23,9 +23,10 @@ import {
     resizeTerminal,
     writeTerminal,
 } from '../services/tauriApi';
+import { getTerminalTheme, themeStore } from '../stores/themeStore';
 import { workspaceStore } from '../stores/workspaceStore';
 import { ConnectionStatus, ErrorCode, PanelConfig, TerminalEvent } from '../types/ops';
-import { TerminalEventType } from '../types/ui';
+import { AppTheme, TerminalEventType } from '../types/ui';
 import { decodeBase64ToBytes, matchErrorCode, parseErrorPayload } from '../utils/format';
 
 interface Props {
@@ -73,6 +74,7 @@ let lastSentCols = 0;
 let lastSentRows = 0;
 let isUnmounted = false;
 let suppressNextPassphraseWatch = false;
+let pendingThemeRefresh = false;
 
 const statusLabel = computed<string>(() => {
     switch (status.value) {
@@ -333,29 +335,7 @@ const initTerminal = (): void => {
         scrollback: 5000,
         macOptionIsMeta: true,
         allowProposedApi: true,
-        theme: {
-            background: '#0F141F',
-            foreground: '#E2E8F0',
-            cursor: '#F59E0B',
-            cursorAccent: '#0B0F17',
-            selectionBackground: 'rgba(245, 158, 11, 0.28)',
-            black: '#0B0F17',
-            red: '#F87171',
-            green: '#4ADE80',
-            yellow: '#FBBF24',
-            blue: '#60A5FA',
-            magenta: '#C084FC',
-            cyan: '#22D3EE',
-            white: '#E2E8F0',
-            brightBlack: '#64748B',
-            brightRed: '#FCA5A5',
-            brightGreen: '#86EFAC',
-            brightYellow: '#FDE68A',
-            brightBlue: '#93C5FD',
-            brightMagenta: '#D8B4FE',
-            brightCyan: '#67E8F9',
-            brightWhite: '#F8FAFC',
-        },
+        theme: getTerminalTheme(themeStore.theme.value),
     });
 
     const fit = new FitAddon();
@@ -430,6 +410,37 @@ const initTerminal = (): void => {
     resizeObserver.observe(container);
 };
 
+const refreshTerminalDisplay = (): void => {
+    if (!terminal) {
+        return;
+    }
+    webglAddon?.clearTextureAtlas();
+    if (terminal.rows > 0) {
+        terminal.refresh(0, terminal.rows - 1);
+    }
+};
+
+const applyTerminalTheme = (nextTheme: AppTheme): void => {
+    if (!terminal) {
+        return;
+    }
+    terminal.options.theme = getTerminalTheme(nextTheme);
+    if (props.isWorkspaceVisible) {
+        refreshTerminalDisplay();
+        pendingThemeRefresh = false;
+    } else {
+        pendingThemeRefresh = true;
+    }
+};
+
+// 监听系统外观切换，实时同步 xterm.js 与 WebGL 渲染器配色
+watch(
+    () => themeStore.theme.value,
+    (nextTheme: AppTheme) => {
+        applyTerminalTheme(nextTheme);
+    },
+);
+
 // 监听同主机密码更新，自动解锁同工作区其他等待密码的面板
 watch(
     () => workspaceStore.getPassphraseVersion(props.hostAlias),
@@ -455,6 +466,10 @@ watch(
         }
         await nextTick();
         requestAnimationFrame(() => {
+            if (pendingThemeRefresh) {
+                refreshTerminalDisplay();
+                pendingThemeRefresh = false;
+            }
             syncTerminalSize(false);
             if (props.isFocused && status.value === ConnectionStatus.Connected) {
                 terminal?.focus();
@@ -778,7 +793,7 @@ onBeforeUnmount(() => {
 
 .pane-header__status-dot.is-connected {
     background-color: var(--status-online);
-    box-shadow: 0 0 6px rgba(34, 197, 94, 0.55);
+    box-shadow: 0 0 6px var(--status-online-glow);
 }
 
 .pane-header__status-dot.is-connecting,
@@ -802,7 +817,7 @@ onBeforeUnmount(() => {
     max-width: 200px;
     padding: 1px 6px;
     border-radius: var(--radius-xs);
-    background-color: rgba(148, 163, 184, 0.08);
+    background-color: var(--bg-subtle);
     color: var(--text-muted);
     font-size: 10.5px;
 }
@@ -856,7 +871,7 @@ onBeforeUnmount(() => {
     align-items: center;
     justify-content: center;
     padding: 16px;
-    background-color: rgba(11, 15, 23, 0.78);
+    background-color: var(--bg-pane-overlay);
     backdrop-filter: blur(4px);
     z-index: 6;
 }
@@ -934,7 +949,7 @@ onBeforeUnmount(() => {
     gap: 10px;
     padding: 9px 12px;
     border-radius: var(--radius-md);
-    background-color: rgba(24, 32, 48, 0.94);
+    background-color: var(--bg-floating);
     border: 1px solid var(--border-strong);
     box-shadow: var(--shadow-card);
     backdrop-filter: blur(6px);

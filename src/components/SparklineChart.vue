@@ -342,13 +342,13 @@ onBeforeUnmount(() => {
 }
 
 .sparkline__grid-line {
-    stroke: rgba(148, 163, 184, 0.14);
+    stroke: var(--chart-grid);
     stroke-width: 1;
     stroke-dasharray: 2 3;
 }
 
 .sparkline__crosshair {
-    stroke: rgba(241, 245, 249, 0.36);
+    stroke: var(--chart-crosshair);
     stroke-width: 1;
     stroke-dasharray: 2 2;
 }
@@ -372,7 +372,7 @@ onBeforeUnmount(() => {
     gap: 6px;
     padding: 2px 6px;
     border-radius: var(--radius-xs);
-    background-color: rgba(11, 15, 23, 0.88);
+    background-color: var(--bg-readout);
     border: 1px solid var(--border-subtle);
     font-size: 10.5px;
     pointer-events: none;

@@ -36,6 +36,12 @@ export enum WorkspaceModalMode {
     Edit = 'edit',
 }
 
+// 系统外观主题枚举
+export enum AppTheme {
+    Light = 'light',
+    Dark = 'dark',
+}
+
 // 折线图数据点结构
 export interface SparklinePoint {
     timestampMs: number;

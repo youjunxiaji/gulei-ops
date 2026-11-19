@@ -204,7 +204,7 @@ const handleReconnectAll = (): void => {
 }
 
 .topbar__tab:hover {
-    background-color: rgba(148, 163, 184, 0.06);
+    background-color: var(--bg-hover);
     color: var(--text-primary);
 }
 
@@ -228,7 +228,7 @@ const handleReconnectAll = (): void => {
     height: 6px;
     border-radius: 50%;
     background-color: var(--status-online);
-    box-shadow: 0 0 6px rgba(34, 197, 94, 0.5);
+    box-shadow: 0 0 6px var(--status-online-glow);
     flex-shrink: 0;
 }
 
@@ -273,7 +273,7 @@ const handleReconnectAll = (): void => {
 }
 
 .topbar__tab-close:hover {
-    background-color: rgba(148, 163, 184, 0.18);
+    background-color: var(--bg-hover-strong);
     color: var(--text-primary);
 }
 

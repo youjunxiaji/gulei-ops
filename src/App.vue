@@ -14,6 +14,7 @@ import Sidebar from './components/Sidebar.vue';
 import SplitWorkspace from './components/SplitWorkspace.vue';
 import TopTabBar from './components/TopTabBar.vue';
 import WorkspaceModal from './components/WorkspaceModal.vue';
+import { themeStore } from './stores/themeStore';
 import { workspaceStore } from './stores/workspaceStore';
 import { formatRelativeTime } from './utils/format';
 
@@ -75,6 +76,7 @@ const handleGlobalKeyDown = (event: KeyboardEvent): void => {
 };
 
 onMounted(() => {
+    themeStore.init();
     void workspaceStore.init();
     window.addEventListener('keydown', handleGlobalKeyDown);
 });
@@ -262,9 +264,9 @@ onBeforeUnmount(() => {
     justify-content: space-between;
     gap: 10px;
     padding: 6px 12px;
-    background-color: rgba(239, 68, 68, 0.16);
-    border-bottom: 1px solid rgba(239, 68, 68, 0.35);
-    color: #FCA5A5;
+    background-color: var(--status-danger-soft);
+    border-bottom: 1px solid var(--status-danger-border);
+    color: var(--text-danger-soft);
     font-size: 12px;
     flex-shrink: 0;
 }
@@ -302,7 +304,7 @@ onBeforeUnmount(() => {
     padding: 32px;
     overflow-y: auto;
     background:
-        radial-gradient(620px circle at 50% 18%, rgba(245, 158, 11, 0.07), transparent 70%),
+        radial-gradient(620px circle at 50% 18%, var(--bg-accent-glow), transparent 70%),
         var(--bg-canvas);
 }
 
@@ -416,7 +418,7 @@ onBeforeUnmount(() => {
     gap: 4px;
     padding: 2px 6px;
     border-radius: var(--radius-xs);
-    background-color: rgba(148, 163, 184, 0.1);
+    background-color: var(--bg-subtle);
     color: var(--text-secondary);
     font-size: 10.5px;
     flex-shrink: 0;
@@ -474,7 +476,7 @@ onBeforeUnmount(() => {
     align-items: center;
     justify-content: center;
     padding: 20px;
-    background-color: rgba(6, 9, 15, 0.72);
+    background-color: var(--bg-backdrop);
     backdrop-filter: blur(4px);
     z-index: 70;
 }

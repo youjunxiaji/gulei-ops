@@ -261,6 +261,6 @@ onBeforeUnmount(() => {
     width: 2px;
     height: 100%;
     background-color: var(--accent);
-    box-shadow: 0 0 8px rgba(245, 158, 11, 0.5);
+    box-shadow: 0 0 8px var(--accent-border);
 }
 </style>

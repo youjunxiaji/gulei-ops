@@ -1,15 +1,32 @@
 :root {
+    color-scheme: light dark;
+
     --bg-canvas: #0B0F17;
     --bg-chrome: #111622;
     --bg-panel: #141A26;
     --bg-terminal: #0F141F;
     --bg-card: #182030;
     --bg-elevated: #1E283B;
+    --bg-elevated-hover: #253249;
+    --bg-input: #0B0F17;
+    --bg-subtle: rgba(148, 163, 184, 0.09);
+    --bg-surface-muted: rgba(11, 15, 23, 0.52);
+    --bg-track: rgba(148, 163, 184, 0.14);
     --bg-hover: rgba(148, 163, 184, 0.1);
+    --bg-hover-strong: rgba(148, 163, 184, 0.18);
+    --bg-backdrop: rgba(6, 9, 15, 0.72);
+    --bg-backdrop-soft: rgba(6, 9, 15, 0.62);
+    --bg-pane-overlay: rgba(11, 15, 23, 0.78);
+    --bg-floating: rgba(24, 32, 48, 0.94);
+    --bg-readout: rgba(11, 15, 23, 0.88);
+    --bg-accent-glow: rgba(245, 158, 11, 0.07);
 
     --text-primary: #F1F5F9;
     --text-secondary: #94A3B8;
     --text-muted: #64748B;
+    --text-on-accent: #0B0F17;
+    --text-on-danger: #FFFFFF;
+    --text-danger-soft: #FCA5A5;
 
     --accent: #F59E0B;
     --accent-hover: #FBBF24;
@@ -18,14 +35,25 @@
 
     --status-online: #22C55E;
     --status-online-soft: rgba(34, 197, 94, 0.14);
+    --status-online-glow: rgba(34, 197, 94, 0.55);
     --status-danger: #EF4444;
+    --status-danger-hover: #DC2626;
     --status-danger-soft: rgba(239, 68, 68, 0.14);
+    --status-danger-border: rgba(239, 68, 68, 0.35);
     --status-warn: #F59E0B;
     --status-warn-soft: rgba(245, 158, 11, 0.16);
     --status-info: #38BDF8;
+    --status-info-soft: rgba(56, 189, 248, 0.12);
 
     --border-subtle: rgba(148, 163, 184, 0.14);
+    --border-faint: rgba(148, 163, 184, 0.08);
     --border-strong: rgba(148, 163, 184, 0.28);
+
+    --scrollbar-thumb: rgba(148, 163, 184, 0.2);
+    --scrollbar-thumb-hover: rgba(148, 163, 184, 0.36);
+    --chart-grid: rgba(148, 163, 184, 0.14);
+    --chart-crosshair: rgba(241, 245, 249, 0.36);
+    --dot-idle: rgba(148, 163, 184, 0.25);
 
     --font-sans: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC', sans-serif;
     --font-mono: 'GuleiNerdMono', 'Hack Nerd Font Mono', 'JetBrains Mono', 'SF Mono', Menlo, 'PingFang SC', monospace;
@@ -44,4 +72,65 @@
 
     --transition-fast: 140ms cubic-bezier(0.2, 0.8, 0.2, 1);
     --transition-base: 200ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+@media (prefers-color-scheme: light) {
+    :root {
+        --bg-canvas: #E9EEF5;
+        --bg-chrome: #F1F5F9;
+        --bg-panel: #F8FAFC;
+        --bg-terminal: #FCFDFE;
+        --bg-card: #FFFFFF;
+        --bg-elevated: #FFFFFF;
+        --bg-elevated-hover: #F1F5F9;
+        --bg-input: #FFFFFF;
+        --bg-subtle: rgba(15, 23, 42, 0.055);
+        --bg-surface-muted: #F1F5F9;
+        --bg-track: rgba(15, 23, 42, 0.1);
+        --bg-hover: rgba(15, 23, 42, 0.06);
+        --bg-hover-strong: rgba(15, 23, 42, 0.12);
+        --bg-backdrop: rgba(15, 23, 42, 0.36);
+        --bg-backdrop-soft: rgba(15, 23, 42, 0.28);
+        --bg-pane-overlay: rgba(248, 250, 252, 0.84);
+        --bg-floating: rgba(255, 255, 255, 0.95);
+        --bg-readout: rgba(255, 255, 255, 0.94);
+        --bg-accent-glow: rgba(217, 119, 6, 0.08);
+
+        --text-primary: #0F172A;
+        --text-secondary: #475569;
+        --text-muted: #64748B;
+        --text-on-accent: #FFFFFF;
+        --text-on-danger: #FFFFFF;
+        --text-danger-soft: #B91C1C;
+
+        --accent: #D97706;
+        --accent-hover: #B45309;
+        --accent-soft: rgba(217, 119, 6, 0.12);
+        --accent-border: rgba(217, 119, 6, 0.45);
+
+        --status-online: #16A34A;
+        --status-online-soft: rgba(22, 163, 74, 0.12);
+        --status-online-glow: rgba(22, 163, 74, 0.32);
+        --status-danger: #DC2626;
+        --status-danger-hover: #B91C1C;
+        --status-danger-soft: rgba(220, 38, 38, 0.1);
+        --status-danger-border: rgba(220, 38, 38, 0.3);
+        --status-warn: #D97706;
+        --status-warn-soft: rgba(217, 119, 6, 0.13);
+        --status-info: #0284C7;
+        --status-info-soft: rgba(2, 132, 199, 0.1);
+
+        --border-subtle: rgba(15, 23, 42, 0.1);
+        --border-faint: rgba(15, 23, 42, 0.06);
+        --border-strong: rgba(15, 23, 42, 0.2);
+
+        --scrollbar-thumb: rgba(15, 23, 42, 0.18);
+        --scrollbar-thumb-hover: rgba(15, 23, 42, 0.34);
+        --chart-grid: rgba(15, 23, 42, 0.1);
+        --chart-crosshair: rgba(15, 23, 42, 0.34);
+        --dot-idle: rgba(15, 23, 42, 0.22);
+
+        --shadow-card: 0 2px 10px rgba(15, 23, 42, 0.07);
+        --shadow-overlay: 0 18px 48px rgba(15, 23, 42, 0.18);
+    }
 }

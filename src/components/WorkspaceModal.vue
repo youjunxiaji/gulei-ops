@@ -530,7 +530,7 @@ onBeforeUnmount(() => {
     align-items: center;
     justify-content: center;
     padding: 20px;
-    background-color: rgba(6, 9, 15, 0.72);
+    background-color: var(--bg-backdrop);
     backdrop-filter: blur(4px);
     z-index: 60;
 }
@@ -586,8 +586,8 @@ onBeforeUnmount(() => {
     padding: 9px 12px;
     border-radius: var(--radius-sm);
     background-color: var(--status-danger-soft);
-    border: 1px solid rgba(239, 68, 68, 0.35);
-    color: #FCA5A5;
+    border: 1px solid var(--status-danger-border);
+    color: var(--text-danger-soft);
     font-size: 12px;
 }
 
@@ -729,7 +729,7 @@ onBeforeUnmount(() => {
 }
 
 .panel-type-badge.is-terminal {
-    background-color: rgba(56, 189, 248, 0.12);
+    background-color: var(--status-info-soft);
     color: var(--status-info);
 }
 

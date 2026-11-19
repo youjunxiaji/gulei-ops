@@ -74,7 +74,7 @@ textarea {
     border: 0;
 }
 
-/* 自定义深色细滚动条 */
+/* 自定义细滚动条 */
 ::-webkit-scrollbar {
     width: 6px;
     height: 6px;
@@ -85,12 +85,12 @@ textarea {
 }
 
 ::-webkit-scrollbar-thumb {
-    background: rgba(148, 163, 184, 0.2);
+    background: var(--scrollbar-thumb);
     border-radius: 999px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-    background: rgba(148, 163, 184, 0.36);
+    background: var(--scrollbar-thumb-hover);
 }
 
 ::-webkit-scrollbar-corner {
@@ -115,7 +115,7 @@ textarea {
 
 .ops-btn--primary {
     background-color: var(--accent);
-    color: #0B0F17;
+    color: var(--text-on-accent);
     font-weight: 600;
 }
 
@@ -130,7 +130,7 @@ textarea {
 }
 
 .ops-btn--secondary:hover:not(:disabled) {
-    background-color: #253249;
+    background-color: var(--bg-elevated-hover);
     border-color: var(--border-strong);
 }
 
@@ -146,12 +146,12 @@ textarea {
 
 .ops-btn--danger {
     background-color: var(--status-danger);
-    color: #FFFFFF;
+    color: var(--text-on-danger);
     font-weight: 600;
 }
 
 .ops-btn--danger:hover:not(:disabled) {
-    background-color: #DC2626;
+    background-color: var(--status-danger-hover);
 }
 
 .ops-btn--sm {
@@ -190,7 +190,7 @@ textarea {
     padding: 0 10px;
     border-radius: var(--radius-sm);
     border: 1px solid var(--border-subtle);
-    background-color: var(--bg-canvas);
+    background-color: var(--bg-input);
     color: var(--text-primary);
     font-size: 12.5px;
     transition: border-color var(--transition-fast), box-shadow var(--transition-fast);

@@ -19,7 +19,7 @@ Tauri 2（Rust）后端，Vue 3 + TypeScript + xterm.js 前端，面向 macOS �
 | 任务 | 先读 |
 |---|---|
 | 理解、排查或修改 SSH 连接、终端 PTY、实时监控、工作区存储或 IPC 契约 | [gulei-ops-ref](.claude/skills/gulei-ops-ref/SKILL.md)：查对应模块参考，再核对源码 |
-| 实现、修改或审查 Vue 桌面界面、分屏、终端外观、监控卡片或弹窗 | [gulei-ops-ui-style](.claude/skills/gulei-ops-ui-style/SKILL.md)：按深色工作台标准与基准文件实现 |
+| 实现、修改或审查 Vue 桌面界面、分屏、终端外观、监控卡片或弹窗 | [gulei-ops-ui-style](.claude/skills/gulei-ops-ui-style/SKILL.md)：按桌面工作台标准与基准文件实现 |
 | 编写测试、执行全套校验、真机联调验收或打包 macOS 安装包 | [gulei-ops-verify](.claude/skills/gulei-ops-verify/SKILL.md)：按场景选择验证与打包流程 |
 
 ## 项目边界
@@ -42,7 +42,7 @@ Tauri 2（Rust）后端，Vue 3 + TypeScript + xterm.js 前端，面向 macOS �
 ## 前端（Vue 3 / TypeScript）
 
 - 不引入重型 UI 组件库或图表库；样式使用 `<style scoped>` 与 `src/styles/tokens.css` 语义变量，图标统一来自 `@lucide/vue`（不用 Emoji 当图标），实时折线图使用自研 `SparklineChart.vue`。
-- 前端只维护深色运维工作台一套主题，不增加亮色切换分支。
+- 前端外观默认跟随系统（浅色 / 暗色自动切换，不提供手动切换入口），CSS 通过 `src/styles/tokens.css` 的 `@media (prefers-color-scheme: light)` 适配，终端配色通过 `src/stores/themeStore.ts` 同步 `xterm.js`。
 - 跨模块数据结构与 IPC 枚举集中维护在 `src/types/ops.ts`，前端专用枚举维护在 `src/types/ui.ts`；凡已定义枚举的值一律用枚举类型，不写裸字符串或魔法数字。
 - 函数统一使用 `const` 箭头函数定义，不使用 `function` 声明或表达式；全部源码与配置文件统一 4 空格缩进。
 - 已打开的工作区标签与分屏单面板最大化均通过 `v-show` 保活，切换标签或放大单面板时不销毁正在运行的终端和监控会话。

@@ -169,7 +169,7 @@ onBeforeUnmount(() => {
     inset: 0;
     display: flex;
     justify-content: flex-end;
-    background-color: rgba(6, 9, 15, 0.62);
+    background-color: var(--bg-backdrop-soft);
     backdrop-filter: blur(3px);
     z-index: 55;
 }
