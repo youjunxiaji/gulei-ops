@@ -180,8 +180,6 @@ const activeWorkspace = computed<WorkspaceConfig | null>(() => {
     return state.workspaces.find((ws) => ws.id === state.activeWorkspaceId) ?? null;
 });
 
-const orderedWorkspaces = computed<WorkspaceConfig[]>(() => state.workspaces);
-
 const filteredWorkspaces = computed<WorkspaceConfig[]>(() => {
     const query = state.searchQuery.trim().toLowerCase();
     if (!query) {
@@ -604,7 +602,6 @@ export const workspaceStore = {
     state,
     openWorkspaces,
     activeWorkspace,
-    orderedWorkspaces,
     filteredWorkspaces,
     init,
     refreshHosts,

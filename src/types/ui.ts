@@ -42,12 +42,6 @@ export enum AppTheme {
     Dark = 'dark',
 }
 
-// 拖拽排序布局方向枚举
-export enum ReorderAxis {
-    Vertical = 'vertical',
-    Grid = 'grid',
-}
-
 // 折线图数据点结构
 export interface SparklinePoint {
     timestampMs: number;

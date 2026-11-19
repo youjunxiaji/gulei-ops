@@ -1,5 +1,4 @@
 import { computed, onBeforeUnmount, ref, Ref } from 'vue';
-import { ReorderAxis } from '../types/ui';
 
 const DRAG_ACTIVATION_PX = 5;
 const AUTO_SCROLL_EDGE_PX = 36;
@@ -7,12 +6,8 @@ const AUTO_SCROLL_MAX_STEP_PX = 8;
 const CLICK_SUPPRESS_MS = 80;
 
 interface SlotRect {
-    left: number;
     top: number;
-    right: number;
     bottom: number;
-    width: number;
-    height: number;
 }
 
 interface PendingDrag {
@@ -29,21 +24,17 @@ interface ActiveDrag {
     initialIds: string[];
     slotRects: SlotRect[];
     initialScrollTop: number;
-    initialScrollLeft: number;
     offsetX: number;
     offsetY: number;
     width: number;
     height: number;
-    pointerX: number;
     pointerY: number;
 }
 
 export interface PointerReorderOptions<T extends { id: string }> {
     getItems: () => T[];
     containerRef: Ref<HTMLElement | null>;
-    scrollContainerRef?: Ref<HTMLElement | null>;
     itemSelector: string;
-    axis: ReorderAxis;
     onCommit: (orderedIds: string[]) => void;
 }
 
@@ -80,54 +71,7 @@ const findTargetIndexVertical = (slotRects: SlotRect[], pointerY: number): numbe
     return bestIndex;
 };
 
-const findTargetIndexGrid = (
-    slotRects: SlotRect[],
-    pointerX: number,
-    pointerY: number,
-): number => {
-    if (slotRects.length === 0) {
-        return -1;
-    }
-
-    for (let index = 0; index < slotRects.length; index += 1) {
-        const rect = slotRects[index];
-        if (
-            pointerX >= rect.left &&
-            pointerX <= rect.right &&
-            pointerY >= rect.top &&
-            pointerY <= rect.bottom
-        ) {
-            return index;
-        }
-    }
-
-    let bestIndex = 0;
-    let bestEdgeDistSq = Number.POSITIVE_INFINITY;
-    let bestCenterDistSq = Number.POSITIVE_INFINITY;
-
-    for (let index = 0; index < slotRects.length; index += 1) {
-        const rect = slotRects[index];
-        const dx = Math.max(rect.left - pointerX, 0, pointerX - rect.right);
-        const dy = Math.max(rect.top - pointerY, 0, pointerY - rect.bottom);
-        const edgeDistSq = dx * dx + dy * dy;
-
-        const centerX = (rect.left + rect.right) / 2;
-        const centerY = (rect.top + rect.bottom) / 2;
-        const centerDistSq = (pointerX - centerX) ** 2 + (pointerY - centerY) ** 2;
-
-        if (
-            edgeDistSq < bestEdgeDistSq ||
-            (edgeDistSq === bestEdgeDistSq && centerDistSq < bestCenterDistSq)
-        ) {
-            bestEdgeDistSq = edgeDistSq;
-            bestCenterDistSq = centerDistSq;
-            bestIndex = index;
-        }
-    }
-    return bestIndex;
-};
-
-// 基于 Pointer Events 的列表与网格拖拽排序工具，兼容 macOS WKWebView 且避免重排闪烁
+// 基于 Pointer Events 的纵向列表拖拽排序工具，兼容 macOS WKWebView 且避免重排闪烁
 export const usePointerReorder = <T extends { id: string }>(
     options: PointerReorderOptions<T>,
 ) => {
@@ -143,9 +87,6 @@ export const usePointerReorder = <T extends { id: string }>(
     let autoScrollRaf: number | null = null;
     let suppressNextClick = false;
     let suppressClickTimer: ReturnType<typeof setTimeout> | null = null;
-
-    const getScrollContainer = (): HTMLElement | null =>
-        options.scrollContainerRef?.value ?? options.containerRef.value;
 
     const displayItems = computed<T[]>(() => {
         const items = options.getItems();
@@ -211,22 +152,10 @@ export const usePointerReorder = <T extends { id: string }>(
         if (!activeDrag || !previewIds.value) {
             return;
         }
-        const scrollContainer = getScrollContainer();
-        const scrollDeltaY = scrollContainer
-            ? scrollContainer.scrollTop - activeDrag.initialScrollTop
-            : 0;
-        const scrollDeltaX = scrollContainer
-            ? scrollContainer.scrollLeft - activeDrag.initialScrollLeft
-            : 0;
-
-        const adjustedX = activeDrag.pointerX + scrollDeltaX;
+        const container = options.containerRef.value;
+        const scrollDeltaY = container ? container.scrollTop - activeDrag.initialScrollTop : 0;
         const adjustedY = activeDrag.pointerY + scrollDeltaY;
-
-        const targetIndex =
-            options.axis === ReorderAxis.Vertical
-                ? findTargetIndexVertical(activeDrag.slotRects, adjustedY)
-                : findTargetIndexGrid(activeDrag.slotRects, adjustedX, adjustedY);
-
+        const targetIndex = findTargetIndexVertical(activeDrag.slotRects, adjustedY);
         if (targetIndex < 0) {
             return;
         }
@@ -247,18 +176,21 @@ export const usePointerReorder = <T extends { id: string }>(
         if (!activeDrag) {
             return;
         }
-        const scrollContainer = getScrollContainer();
-        if (!scrollContainer || scrollContainer.scrollHeight <= scrollContainer.clientHeight) {
+        const container = options.containerRef.value;
+        if (!container || container.scrollHeight <= container.clientHeight) {
             return;
         }
 
-        const bounds = scrollContainer.getBoundingClientRect();
+        const bounds = container.getBoundingClientRect();
         let step = 0;
 
         if (activeDrag.pointerY < bounds.top + AUTO_SCROLL_EDGE_PX) {
             const ratio = Math.min(
                 1,
-                Math.max(0, (bounds.top + AUTO_SCROLL_EDGE_PX - activeDrag.pointerY) / AUTO_SCROLL_EDGE_PX),
+                Math.max(
+                    0,
+                    (bounds.top + AUTO_SCROLL_EDGE_PX - activeDrag.pointerY) / AUTO_SCROLL_EDGE_PX,
+                ),
             );
             step = -Math.ceil(ratio * AUTO_SCROLL_MAX_STEP_PX);
         } else if (activeDrag.pointerY > bounds.bottom - AUTO_SCROLL_EDGE_PX) {
@@ -274,9 +206,9 @@ export const usePointerReorder = <T extends { id: string }>(
         }
 
         if (step !== 0) {
-            const prevScrollTop = scrollContainer.scrollTop;
-            scrollContainer.scrollTop = prevScrollTop + step;
-            if (scrollContainer.scrollTop !== prevScrollTop) {
+            const prevScrollTop = container.scrollTop;
+            container.scrollTop = prevScrollTop + step;
+            if (container.scrollTop !== prevScrollTop) {
                 updatePreviewByPointer();
                 autoScrollRaf = requestAnimationFrame(tickAutoScroll);
             }
@@ -314,12 +246,8 @@ export const usePointerReorder = <T extends { id: string }>(
         const slotRects: SlotRect[] = Array.from(nodeList).map((el) => {
             const rect = el.getBoundingClientRect();
             return {
-                left: rect.left,
                 top: rect.top,
-                right: rect.right,
                 bottom: rect.bottom,
-                width: rect.width,
-                height: rect.height,
             };
         });
 
@@ -329,7 +257,6 @@ export const usePointerReorder = <T extends { id: string }>(
         }
 
         const sourceRect = pending.sourceEl.getBoundingClientRect();
-        const scrollContainer = getScrollContainer();
         const initialIds = items.map((item) => item.id);
 
         activeDrag = {
@@ -337,13 +264,11 @@ export const usePointerReorder = <T extends { id: string }>(
             pointerId: pending.pointerId,
             initialIds,
             slotRects,
-            initialScrollTop: scrollContainer?.scrollTop ?? 0,
-            initialScrollLeft: scrollContainer?.scrollLeft ?? 0,
+            initialScrollTop: container.scrollTop,
             offsetX: pending.startX - sourceRect.left,
             offsetY: pending.startY - sourceRect.top,
             width: sourceRect.width,
             height: sourceRect.height,
-            pointerX: event.clientX,
             pointerY: event.clientY,
         };
         pendingDrag = null;
@@ -378,7 +303,6 @@ export const usePointerReorder = <T extends { id: string }>(
         }
 
         event.preventDefault();
-        activeDrag.pointerX = event.clientX;
         activeDrag.pointerY = event.clientY;
         floatingX.value = event.clientX - activeDrag.offsetX;
         floatingY.value = event.clientY - activeDrag.offsetY;

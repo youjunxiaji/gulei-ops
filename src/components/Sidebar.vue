@@ -7,7 +7,6 @@ import {
     workspaceStore,
 } from '../stores/workspaceStore';
 import { WorkspaceConfig } from '../types/ops';
-import { ReorderAxis } from '../types/ui';
 import { formatRelativeTime } from '../utils/format';
 import { usePointerReorder } from '../utils/usePointerReorder';
 
@@ -45,7 +44,6 @@ const {
     getItems: () => filteredWorkspaces.value,
     containerRef: sidebarListRef,
     itemSelector: '.sidebar__item',
-    axis: ReorderAxis.Vertical,
     onCommit: (orderedIds: string[]) => {
         void workspaceStore.reorderWorkspaces(orderedIds);
     },
