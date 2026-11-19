@@ -29,7 +29,7 @@ npm run build
 # Rust 单元测试与静态检查
 cd src-tauri && cargo test && cargo clippy --all-targets -- -D warnings
 
-# 打包 macOS 原生应用（.app / .dmg）
+# 打包 macOS 原生应用（默认仅 .app；如需 .dmg 镜像加 -- --bundles dmg）
 npm run tauri build
 ```
 

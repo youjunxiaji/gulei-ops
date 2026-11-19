@@ -14,7 +14,7 @@ description: "在 gulei-ops 中编写或运行 Rust 单元测试、前端类型�
 | Rust 后端逻辑与契约改动 | `cargo test` + `cargo clippy --all-targets -- -D warnings` | 纯单元测试隔离运行，不连接真实远程主机 |
 | Vue 前端组件、样式与状态改动 | `npm run typecheck` + `npm run build` | 检查严格类型、字体资源打包与 4 空格/`const` 箭头函数规范 |
 | 真实 SSH 连接、终端交互与实时曲线验收 | 用户本地运行 `npm run tauri dev` 实测反馈 | 不启动无头浏览器自动化；按需在前端加临时日志定位，排障后清除 |
-| 交付原生桌面应用 | `npm run tauri build` | 生成 macOS `.app` 与 `.dmg` 安装包 |
+| 交付原生桌面应用 | `npm run tauri build` | 默认仅生成 macOS `.app`（避免 `.dmg` 弹出 Finder 挂载窗口）；需分发镜像时加 `-- --bundles dmg` |
 
 ## 自动化测试规范
 
@@ -39,7 +39,7 @@ description: "在 gulei-ops 中编写或运行 Rust 单元测试、前端类型�
 ## macOS 打包发布
 
 1. 打包前依次通过 `npm run typecheck`、`npm run build`、`cargo test`、`cargo clippy --all-targets -- -D warnings`。
-2. 在项目根目录执行 `npm run tauri build`，产物位于 `src-tauri/target/release/bundle/macos/` 与 `src-tauri/target/release/bundle/dmg/`。
+2. 在项目根目录执行 `npm run tauri build`，默认仅生成 `.app`（位于 `src-tauri/target/release/bundle/macos/gulei-ops.app`），不触发 `.dmg` 的 Finder 挂载排版窗口；如需对外分发镜像再执行 `npm run tauri build -- --bundles dmg`。
 3. 确认应用图标（`src-tauri/icons/`）与内置字体（`src/assets/fonts/`）已随打包生效。
 4. 使用 `rm -rf /Applications/gulei-ops.app && ditto src-tauri/target/release/bundle/macos/gulei-ops.app /Applications/gulei-ops.app` 覆盖安装到本机 `/Applications/` 目录。
 5. 确认 `/Applications/gulei-ops.app/Contents/MacOS` 完好后，删除临时产物目录 `src-tauri/target/release/bundle/`（保留 `target/release/` 编译缓存），避免 Spotlight 与清理工具重复扫描。

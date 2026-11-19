@@ -9,7 +9,7 @@ description: "理解、排查或修改 gulei-ops 的 SSH 连接复用、终端 P
 
 1. 根据任务关键词从下方索引读取对应参考，再按「关键文件路径」核对源码；跨前后端改动时先核对 IPC 契约参考。
 2. 涉及界面布局、配色、字体、终端外观或交互状态时使用 `gulei-ops-ui-style`。
-3. 编写测试、执行静态校验、真机联调或打包 `.app`/`.dmg` 时使用 `gulei-ops-verify`。
+3. 编写测试、执行静态校验、真机联调或打包 macOS `.app` 时使用 `gulei-ops-verify`。
 
 ## 模块索引
 
