@@ -14,7 +14,18 @@ const INITIAL_SAMPLE_GAP: Duration = Duration::from_millis(200);
 const EXEC_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_CONSECUTIVE_ERRORS: u32 = 3;
 
-const METRICS_COMMAND: &str = r#"printf '===STAT===\n'; head -n 1 /proc/stat; printf '===LOAD===\n'; cat /proc/loadavg; printf '===MEM===\n'; cat /proc/meminfo; printf '===DISK===\n'; df -P -B1 -x tmpfs -x devtmpfs -x squashfs -x overlay 2>/dev/null || df -P -k; printf '===NET===\n'; cat /proc/net/dev; printf '===STATE===\n'; for d in /sys/class/net/*; do [ -e "$d" ] && printf '%s %s\n' "${d##*/}" "$(cat "$d/operstate" 2>/dev/null || echo unknown)"; done"#;
+const METRICS_COMMAND: &str = concat!(
+    r#"printf '===STAT===\n'; head -n 1 /proc/stat; "#,
+    r#"printf '===LOAD===\n'; cat /proc/loadavg; "#,
+    r#"printf '===MEM===\n'; cat /proc/meminfo; "#,
+    r#"printf '===DISK===\n'; df -P -B1 -x tmpfs -x devtmpfs -x squashfs -x overlay 2>/dev/null || df -P -k; "#,
+    r#"printf '===DOCKER===\n'; "#,
+    r#"if PATH="$PATH:/usr/local/bin:/usr/sbin" command -v docker >/dev/null 2>&1; then "#,
+    r#"docker_out=$(PATH="$PATH:/usr/local/bin:/usr/sbin" docker ps -a --format '{{.ID}}{{"\t"}}{{.Names}}{{"\t"}}{{.Image}}{{"\t"}}{{.State}}{{"\t"}}{{.Status}}{{"\t"}}{{.Ports}}' 2>&1); "#,
+    r#"docker_rc=$?; "#,
+    r#"if [ "$docker_rc" -eq 0 ]; then printf 'STATUS:OK\n'; [ -n "$docker_out" ] && printf '%s\n' "$docker_out"; else printf 'STATUS:ERR\n%s\n' "$docker_out"; fi; "#,
+    r#"else printf 'STATUS:NOT_INSTALLED\n'; fi"#,
+);
 
 // 单个磁盘挂载点使用指标。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -27,14 +38,52 @@ pub struct DiskMetric {
     pub usage_percent: f64,
 }
 
-// 单个网络接口实时吞吐与链路状态指标。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+// Docker 容器运行状态枚举。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct NetworkMetric {
+pub enum DockerContainerState {
+    Running,
+    Restarting,
+    Paused,
+    Created,
+    Exited,
+    Dead,
+    Removing,
+    Unknown,
+}
+
+// 远程主机 Docker 服务可用状态枚举。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DockerAvailability {
+    Available,
+    NotInstalled,
+    PermissionDenied,
+    DaemonUnavailable,
+    Error,
+}
+
+// 单个 Docker 容器基础状态指标。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DockerContainerMetric {
+    pub id: String,
     pub name: String,
-    pub oper_state: String,
-    pub rx_bytes_per_sec: f64,
-    pub tx_bytes_per_sec: f64,
+    pub image: String,
+    pub state: DockerContainerState,
+    pub status: String,
+    pub ports: String,
+}
+
+// 远程主机 Docker 容器状态汇总。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DockerOverview {
+    pub availability: DockerAvailability,
+    pub message: String,
+    pub running_count: usize,
+    pub total_count: usize,
+    pub containers: Vec<DockerContainerMetric>,
 }
 
 // 单次 Linux 资源采集快照。
@@ -52,8 +101,8 @@ pub struct MonitorSnapshot {
     pub mem_used_bytes: u64,
     pub mem_total_bytes: u64,
     pub mem_usage_percent: f64,
+    pub docker: DockerOverview,
     pub disks: Vec<DiskMetric>,
-    pub networks: Vec<NetworkMetric>,
 }
 
 // 推送给前端监控面板的实时事件。
@@ -80,8 +129,6 @@ enum MonitorCommand {
 #[derive(Debug, Default, Clone)]
 pub struct PrevMetricsState {
     cpu: Option<CpuSample>,
-    net: HashMap<String, (u64, u64)>,
-    timestamp_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -154,7 +201,7 @@ impl MonitorManager {
             let mut stop_reason = "监控采集已停止".to_string();
             let mut active_session = pooled;
 
-            // 首次连接连续采样两次（间隔 200ms），使首帧快照即展示真实 CPU 与网卡速率。
+            // 首次连接连续采样两次（间隔 200ms），使首帧快照即展示真实 CPU 使用率。
             let baseline_ok = match collect_with_retry(&ssh_pool, &mut active_session, passphrase.as_deref()).await {
                 Ok(raw) => {
                     let ts = now_epoch_ms();
@@ -506,7 +553,7 @@ async fn exec_metrics_command(
     .map_err(|_| SshAppError::channel_error("远程监控采集超时"))?
 }
 
-// 解析合并采集命令的标准输出，并结合上一次采样计算 CPU 使用率与网卡吞吐速率。
+// 解析合并采集命令的标准输出，并结合上一次采样计算实时 CPU 使用率。
 pub fn parse_metrics_output(
     output: &str,
     timestamp_ms: u64,
@@ -527,48 +574,9 @@ pub fn parse_metrics_output(
         parse_meminfo(sections.get("MEM").copied().unwrap_or(""))?;
 
     let disks = parse_disks(sections.get("DISK").copied().unwrap_or(""));
-
-    let states = parse_net_states(sections.get("STATE").copied().unwrap_or(""));
-    let current_net = parse_net_dev(sections.get("NET").copied().unwrap_or(""));
-
-    let elapsed_secs = prev
-        .timestamp_ms
-        .and_then(|prev_ts| timestamp_ms.checked_sub(prev_ts))
-        .filter(|&delta| delta > 0)
-        .map(|delta| delta as f64 / 1000.0);
-
-    let mut networks: Vec<NetworkMetric> = current_net
-        .iter()
-        .map(|(name, &(curr_rx, curr_tx))| {
-            let (rx_bytes_per_sec, tx_bytes_per_sec) = match (prev.net.get(name), elapsed_secs) {
-                (Some(&(prev_rx, prev_tx)), Some(secs)) => (
-                    curr_rx.saturating_sub(prev_rx) as f64 / secs,
-                    curr_tx.saturating_sub(prev_tx) as f64 / secs,
-                ),
-                _ => (0.0, 0.0),
-            };
-            let oper_state = states
-                .get(name)
-                .cloned()
-                .unwrap_or_else(|| "UNKNOWN".to_string());
-            NetworkMetric {
-                name: name.clone(),
-                oper_state,
-                rx_bytes_per_sec,
-                tx_bytes_per_sec,
-            }
-        })
-        .collect();
-
-    networks.sort_by(|a, b| {
-        let a_rank = if a.oper_state == "UP" { 0 } else { 1 };
-        let b_rank = if b.oper_state == "UP" { 0 } else { 1 };
-        a_rank.cmp(&b_rank).then_with(|| a.name.cmp(&b.name))
-    });
+    let docker = parse_docker(sections.get("DOCKER").copied().unwrap_or(""));
 
     prev.cpu = Some(cpu_sample);
-    prev.net = current_net;
-    prev.timestamp_ms = Some(timestamp_ms);
 
     Ok(MonitorSnapshot {
         timestamp_ms,
@@ -579,8 +587,8 @@ pub fn parse_metrics_output(
         mem_used_bytes,
         mem_total_bytes,
         mem_usage_percent,
+        docker,
         disks,
-        networks,
     })
 }
 
@@ -595,6 +603,7 @@ fn split_sections(output: &str) -> HashMap<&str, &str> {
         if let Some(key) = trimmed
             .strip_prefix("===")
             .and_then(|rest| rest.strip_suffix("==="))
+            .filter(|candidate| matches!(*candidate, "STAT" | "LOAD" | "MEM" | "DISK" | "DOCKER"))
         {
             if let Some(prev_key) = current_key {
                 map.insert(prev_key, &output[section_start..offset]);
@@ -791,40 +800,170 @@ fn is_ignored_filesystem(fs_name: &str) -> bool {
     )
 }
 
-fn parse_net_dev(section: &str) -> HashMap<String, (u64, u64)> {
-    let mut map = HashMap::new();
-    for line in section.lines() {
-        let Some((iface, stats)) = line.split_once(':') else {
-            continue;
+fn parse_docker(section: &str) -> DockerOverview {
+    let mut lines = section
+        .lines()
+        .map(|line| line.trim_end_matches('\r'))
+        .filter(|line| !line.trim().is_empty());
+
+    let Some(status_line) = lines.next().map(str::trim) else {
+        return DockerOverview {
+            availability: DockerAvailability::Error,
+            message: "未获取到 Docker 状态输出".to_string(),
+            running_count: 0,
+            total_count: 0,
+            containers: Vec::new(),
         };
-        let name = iface.trim();
-        if name.is_empty() || name == "lo" {
+    };
+
+    if status_line == "STATUS:NOT_INSTALLED" {
+        return DockerOverview {
+            availability: DockerAvailability::NotInstalled,
+            message: "未检测到 Docker".to_string(),
+            running_count: 0,
+            total_count: 0,
+            containers: Vec::new(),
+        };
+    }
+
+    if status_line == "STATUS:ERR" {
+        let error_lines: Vec<&str> = lines.map(str::trim).filter(|line| !line.is_empty()).collect();
+        let combined_lower = error_lines.join(" ").to_ascii_lowercase();
+        let (availability, message) = if combined_lower.contains("permission denied") {
+            (
+                DockerAvailability::PermissionDenied,
+                "无权限访问 Docker daemon（请确认当前用户已加入 docker 组）".to_string(),
+            )
+        } else if combined_lower.contains("cannot connect to the docker daemon")
+            || combined_lower.contains("is the docker daemon running")
+            || combined_lower.contains("connection refused")
+            || combined_lower.contains("no such file or directory")
+        {
+            (
+                DockerAvailability::DaemonUnavailable,
+                "Docker 服务未运行或无法连接".to_string(),
+            )
+        } else {
+            let detail = error_lines
+                .first()
+                .copied()
+                .unwrap_or("获取 Docker 容器列表失败");
+            (DockerAvailability::Error, detail.to_string())
+        };
+
+        return DockerOverview {
+            availability,
+            message,
+            running_count: 0,
+            total_count: 0,
+            containers: Vec::new(),
+        };
+    }
+
+    if status_line != "STATUS:OK" {
+        return DockerOverview {
+            availability: DockerAvailability::Error,
+            message: "Docker 输出格式异常".to_string(),
+            running_count: 0,
+            total_count: 0,
+            containers: Vec::new(),
+        };
+    }
+
+    let mut containers = Vec::new();
+    for line in lines {
+        let mut cols = line.split('\t');
+        let id = cols.next().unwrap_or("").trim().to_string();
+        let name = cols
+            .next()
+            .unwrap_or("")
+            .trim()
+            .trim_start_matches('/')
+            .to_string();
+        let image = cols.next().unwrap_or("").trim().to_string();
+        let state_raw = cols.next().unwrap_or("").trim();
+        let status = cols.next().unwrap_or("").trim().to_string();
+        let ports = cols.next().unwrap_or("").trim().to_string();
+
+        if id.is_empty() && name.is_empty() {
             continue;
         }
-        let nums: Vec<u64> = stats
-            .split_whitespace()
-            .filter_map(|token| token.parse::<u64>().ok())
-            .collect();
-        if nums.len() >= 9 {
-            map.insert(name.to_string(), (nums[0], nums[8]));
-        }
+
+        let state = parse_docker_state(state_raw, &status);
+        containers.push(DockerContainerMetric {
+            id,
+            name,
+            image,
+            state,
+            status,
+            ports,
+        });
     }
-    map
+
+    containers.sort_by(|a, b| {
+        docker_state_sort_rank(a.state)
+            .cmp(&docker_state_sort_rank(b.state))
+            .then_with(|| a.name.cmp(&b.name))
+    });
+
+    let running_count = containers
+        .iter()
+        .filter(|item| item.state == DockerContainerState::Running)
+        .count();
+    let total_count = containers.len();
+
+    DockerOverview {
+        availability: DockerAvailability::Available,
+        message: String::new(),
+        running_count,
+        total_count,
+        containers,
+    }
 }
 
-fn parse_net_states(section: &str) -> HashMap<String, String> {
-    let mut map = HashMap::new();
-    for line in section.lines() {
-        let mut parts = line.split_whitespace();
-        let Some(name) = parts.next() else {
-            continue;
-        };
-        let Some(state) = parts.next() else {
-            continue;
-        };
-        map.insert(name.to_string(), state.to_ascii_uppercase());
+fn parse_docker_state(state_raw: &str, status_raw: &str) -> DockerContainerState {
+    match state_raw.trim().to_ascii_lowercase().as_str() {
+        "running" => DockerContainerState::Running,
+        "restarting" => DockerContainerState::Restarting,
+        "paused" => DockerContainerState::Paused,
+        "created" => DockerContainerState::Created,
+        "exited" => DockerContainerState::Exited,
+        "dead" => DockerContainerState::Dead,
+        "removing" => DockerContainerState::Removing,
+        _ => {
+            let lower_status = status_raw.trim().to_ascii_lowercase();
+            if lower_status.starts_with("up ") || lower_status == "up" {
+                if lower_status.contains("(paused)") {
+                    DockerContainerState::Paused
+                } else {
+                    DockerContainerState::Running
+                }
+            } else if lower_status.starts_with("restarting") {
+                DockerContainerState::Restarting
+            } else if lower_status.starts_with("exited") {
+                DockerContainerState::Exited
+            } else if lower_status.starts_with("created") {
+                DockerContainerState::Created
+            } else if lower_status.starts_with("dead") {
+                DockerContainerState::Dead
+            } else {
+                DockerContainerState::Unknown
+            }
+        }
     }
-    map
+}
+
+fn docker_state_sort_rank(state: DockerContainerState) -> u8 {
+    match state {
+        DockerContainerState::Running => 0,
+        DockerContainerState::Restarting => 1,
+        DockerContainerState::Paused => 2,
+        DockerContainerState::Created => 3,
+        DockerContainerState::Removing => 4,
+        DockerContainerState::Dead => 5,
+        DockerContainerState::Exited => 6,
+        DockerContainerState::Unknown => 7,
+    }
 }
 
 fn now_epoch_ms() -> u64 {
@@ -853,18 +992,12 @@ Filesystem     1B-blocks        Used   Available Capacity Mounted on
 /dev/nvme0n1p2 500000000000 200000000000 300000000000 40% /data
 /dev/nvme0n1p1 100000000000 25000000000 75000000000 25% /
 /dev/nvme0n1p3 100000000000 50000000000 50000000000 50% /
-===NET===
-Inter-|   Receive                                                |  Transmit
- face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed
-    lo: 1000000 100 0 0 0 0 0 0 1000000 100 0 0 0 0 0 0
-  eth0: 10000 10 0 0 0 0 0 0 20000 20 0 0 0 0 0 0
-  eth1: 5000 5 0 0 0 0 0 0 6000 6 0 0 0 0 0 0
-docker0: 1000 1 0 0 0 0 0 0 2000 2 0 0 0 0 0 0
-===STATE===
-eth0 up
-eth1 down
-docker0 up
-lo unknown
+===DOCKER===
+STATUS:OK
+11ca6ddaa0dd	redis-cache	redis:7-alpine	exited	Exited (0) 2 hours ago	
+c0d39dcaeb9e	/web-gateway	nginx:1.27-alpine	running	Up 3 days (healthy)	0.0.0.0:80->80/tcp
+9f2a10bc77de	worker-queue	app/worker:latest	restarting	Restarting (1) 5 seconds ago	
+4c782c76408b	api-server	app/api:v2	running	Up 5 hours	
 "#;
 
     const SAMPLE_TICK_2: &str = r#"===STAT===
@@ -878,21 +1011,13 @@ MemAvailable:    4096000 kB
 ===DISK===
 Filesystem     1B-blocks        Used   Available Capacity Mounted on
 /dev/nvme0n1p1 100000000000 25000000000 75000000000 25% /
-===NET===
-Inter-|   Receive                                                |  Transmit
- face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed
-    lo: 2000000 200 0 0 0 0 0 0 2000000 200 0 0 0 0 0 0
-  eth0: 14000 14 0 0 0 0 0 0 28000 28 0 0 0 0 0 0
-  eth1: 5000 5 0 0 0 0 0 0 6000 6 0 0 0 0 0 0
-docker0: 3000 3 0 0 0 0 0 0 4000 4 0 0 0 0 0 0
-===STATE===
-eth0 up
-eth1 down
-docker0 up
+===DOCKER===
+STATUS:OK
+4c782c76408b	api-server	app/api:v2	running	Up 5 hours	127.0.0.1:8000->8000/tcp
 "#;
 
     #[test]
-    fn parses_delta_cpu_memory_disks_and_network_rates() {
+    fn parses_delta_cpu_memory_disks_and_docker_containers() {
         let mut prev = PrevMetricsState::default();
 
         let snap1 = parse_metrics_output(SAMPLE_TICK_1, 1000, &mut prev).unwrap();
@@ -911,35 +1036,35 @@ docker0 up
         assert!((snap1.disks[0].usage_percent - 25.0).abs() < 1e-6);
         assert_eq!(snap1.disks[1].mount_point, "/data");
 
-        // 网卡应过滤 lo，按 UP 优先再按名称排序。
-        assert_eq!(snap1.networks.len(), 3);
-        assert_eq!(snap1.networks[0].name, "docker0");
-        assert_eq!(snap1.networks[0].oper_state, "UP");
-        assert_eq!(snap1.networks[1].name, "eth0");
-        assert_eq!(snap1.networks[1].oper_state, "UP");
-        assert_eq!(snap1.networks[2].name, "eth1");
-        assert_eq!(snap1.networks[2].oper_state, "DOWN");
+        // Docker 容器应按运行中优先、重启中次之、已退出靠后，同状态按名称排序。
+        assert_eq!(snap1.docker.availability, DockerAvailability::Available);
+        assert_eq!(snap1.docker.running_count, 2);
+        assert_eq!(snap1.docker.total_count, 4);
+        assert_eq!(snap1.docker.containers.len(), 4);
+        assert_eq!(snap1.docker.containers[0].name, "api-server");
+        assert_eq!(snap1.docker.containers[0].state, DockerContainerState::Running);
+        assert_eq!(snap1.docker.containers[0].ports, "");
+        assert_eq!(snap1.docker.containers[1].name, "web-gateway");
+        assert_eq!(snap1.docker.containers[1].state, DockerContainerState::Running);
+        assert_eq!(snap1.docker.containers[1].ports, "0.0.0.0:80->80/tcp");
+        assert_eq!(snap1.docker.containers[2].name, "worker-queue");
+        assert_eq!(
+            snap1.docker.containers[2].state,
+            DockerContainerState::Restarting
+        );
+        assert_eq!(snap1.docker.containers[3].name, "redis-cache");
+        assert_eq!(snap1.docker.containers[3].state, DockerContainerState::Exited);
 
         // 第二次采样间隔 2 秒：CPU total delta = 1000，idle delta = 500，使用率应为 50%。
         let snap2 = parse_metrics_output(SAMPLE_TICK_2, 3000, &mut prev).unwrap();
         assert!((snap2.cpu_usage_percent - 50.0).abs() < 1e-6);
         assert!((snap2.mem_usage_percent - 75.0).abs() < 1e-6);
-
-        let eth0 = snap2
-            .networks
-            .iter()
-            .find(|item| item.name == "eth0")
-            .unwrap();
-        assert!((eth0.rx_bytes_per_sec - 2000.0).abs() < 1e-6);
-        assert!((eth0.tx_bytes_per_sec - 4000.0).abs() < 1e-6);
-
-        let docker0 = snap2
-            .networks
-            .iter()
-            .find(|item| item.name == "docker0")
-            .unwrap();
-        assert!((docker0.rx_bytes_per_sec - 1000.0).abs() < 1e-6);
-        assert!((docker0.tx_bytes_per_sec - 1000.0).abs() < 1e-6);
+        assert_eq!(snap2.docker.running_count, 1);
+        assert_eq!(snap2.docker.total_count, 1);
+        assert_eq!(
+            snap2.docker.containers[0].ports,
+            "127.0.0.1:8000->8000/tcp"
+        );
     }
 
     #[test]
@@ -958,8 +1083,8 @@ SReclaimable:    100 kB
 Filesystem     1024-blocks      Used Available Capacity Mounted on
 tmpfs              1000000      1000    999000       1% /run
 /dev/sda1          2000000    500000   1500000      25% /
-===NET===
-===STATE===
+===DOCKER===
+STATUS:NOT_INSTALLED
 "#;
 
         let mut prev = PrevMetricsState::default();
@@ -975,6 +1100,48 @@ tmpfs              1000000      1000    999000       1% /run
         assert_eq!(snap.disks[0].mount_point, "/");
         assert_eq!(snap.disks[0].total_bytes, 2_000_000 * 1024);
         assert_eq!(snap.disks[0].used_bytes, 500_000 * 1024);
+
+        // 未安装 Docker 时应优雅返回 NotInstalled 且不影响其余指标。
+        assert_eq!(snap.docker.availability, DockerAvailability::NotInstalled);
+        assert!(snap.docker.containers.is_empty());
+    }
+
+    #[test]
+    fn parses_docker_availability_and_state_fallbacks() {
+        let denied = parse_docker(
+            "STATUS:ERR\npermission denied while trying to connect to the Docker daemon socket\n",
+        );
+        assert_eq!(denied.availability, DockerAvailability::PermissionDenied);
+        assert!(denied.containers.is_empty());
+
+        let unavailable = parse_docker(
+            "STATUS:ERR\nCannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?\n",
+        );
+        assert_eq!(
+            unavailable.availability,
+            DockerAvailability::DaemonUnavailable
+        );
+
+        let other_err = parse_docker("STATUS:ERR\nunknown docker cli error\n");
+        assert_eq!(other_err.availability, DockerAvailability::Error);
+        assert_eq!(other_err.message, "unknown docker cli error");
+
+        let empty_ok = parse_docker("STATUS:OK\n");
+        assert_eq!(empty_ok.availability, DockerAvailability::Available);
+        assert_eq!(empty_ok.running_count, 0);
+        assert_eq!(empty_ok.total_count, 0);
+        assert!(empty_ok.containers.is_empty());
+
+        let inferred = parse_docker(
+            "STATUS:OK\naaa111\tlegacy-app\tlegacy:1\t\tUp 2 hours (Paused)\t\nbbb222\tweb\tnginx\t\tUp 10 minutes\t\n",
+        );
+        assert_eq!(inferred.availability, DockerAvailability::Available);
+        assert_eq!(inferred.running_count, 1);
+        assert_eq!(inferred.total_count, 2);
+        assert_eq!(inferred.containers[0].name, "web");
+        assert_eq!(inferred.containers[0].state, DockerContainerState::Running);
+        assert_eq!(inferred.containers[1].name, "legacy-app");
+        assert_eq!(inferred.containers[1].state, DockerContainerState::Paused);
     }
 
     #[test]
@@ -988,18 +1155,36 @@ tmpfs              1000000      1000    999000       1% /run
             mem_used_bytes: 1024,
             mem_total_bytes: 2048,
             mem_usage_percent: 50.0,
+            docker: DockerOverview {
+                availability: DockerAvailability::Available,
+                message: String::new(),
+                running_count: 1,
+                total_count: 2,
+                containers: vec![
+                    DockerContainerMetric {
+                        id: "c0d39dcaeb9e".to_string(),
+                        name: "nginx".to_string(),
+                        image: "nginx:alpine".to_string(),
+                        state: DockerContainerState::Running,
+                        status: "Up 2 hours (healthy)".to_string(),
+                        ports: "0.0.0.0:80->80/tcp".to_string(),
+                    },
+                    DockerContainerMetric {
+                        id: "11ca6ddaa0dd".to_string(),
+                        name: "redis".to_string(),
+                        image: "redis:7".to_string(),
+                        state: DockerContainerState::Exited,
+                        status: "Exited (0) 1 hour ago".to_string(),
+                        ports: String::new(),
+                    },
+                ],
+            },
             disks: vec![DiskMetric {
                 mount_point: "/".to_string(),
                 filesystem: "/dev/sda1".to_string(),
                 used_bytes: 512,
                 total_bytes: 1024,
                 usage_percent: 50.0,
-            }],
-            networks: vec![NetworkMetric {
-                name: "eth0".to_string(),
-                oper_state: "UP".to_string(),
-                rx_bytes_per_sec: 128.0,
-                tx_bytes_per_sec: 256.0,
             }],
         };
 
@@ -1013,14 +1198,40 @@ tmpfs              1000000      1000    999000       1% /run
         assert_eq!(val["memUsedBytes"], 1024);
         assert_eq!(val["memTotalBytes"], 2048);
         assert_eq!(val["memUsagePercent"], 50.0);
+        assert_eq!(val["docker"]["availability"], "available");
+        assert_eq!(val["docker"]["runningCount"], 1);
+        assert_eq!(val["docker"]["totalCount"], 2);
+        assert_eq!(val["docker"]["containers"][0]["id"], "c0d39dcaeb9e");
+        assert_eq!(val["docker"]["containers"][0]["name"], "nginx");
+        assert_eq!(val["docker"]["containers"][0]["image"], "nginx:alpine");
+        assert_eq!(val["docker"]["containers"][0]["state"], "running");
+        assert_eq!(
+            val["docker"]["containers"][0]["status"],
+            "Up 2 hours (healthy)"
+        );
+        assert_eq!(
+            val["docker"]["containers"][0]["ports"],
+            "0.0.0.0:80->80/tcp"
+        );
+        assert_eq!(val["docker"]["containers"][1]["state"], "exited");
         assert_eq!(val["disks"][0]["mountPoint"], "/");
-        assert_eq!(val["networks"][0]["operState"], "UP");
-        assert_eq!(val["networks"][0]["rxBytesPerSec"], 128.0);
-        assert_eq!(val["networks"][0]["txBytesPerSec"], 256.0);
+        assert_eq!(
+            serde_json::to_value(DockerAvailability::NotInstalled).unwrap(),
+            "notInstalled"
+        );
+        assert_eq!(
+            serde_json::to_value(DockerAvailability::PermissionDenied).unwrap(),
+            "permissionDenied"
+        );
+        assert_eq!(
+            serde_json::to_value(DockerAvailability::DaemonUnavailable).unwrap(),
+            "daemonUnavailable"
+        );
 
         let event = serde_json::to_value(MonitorEvent::Snapshot(snap)).unwrap();
         assert_eq!(event["event"], "snapshot");
         assert_eq!(event["data"]["load1m"], 0.4);
+        assert_eq!(event["data"]["docker"]["runningCount"], 1);
 
         let connected = serde_json::to_value(MonitorEvent::Connected {
             monitor_id: "mon-1".to_string(),

@@ -1,14 +1,10 @@
 import { ErrorCode, PanelConfig, PanelType } from '../types/ops';
-import { MonitorRefreshOption, OperState, ParsedError } from '../types/ui';
+import { MonitorRefreshOption, ParsedError } from '../types/ui';
 
 const BYTES_PER_KIB = 1024;
 const BYTES_PER_MIB = BYTES_PER_KIB * 1024;
 const BYTES_PER_GIB = BYTES_PER_MIB * 1024;
 const BYTES_PER_TIB = BYTES_PER_GIB * 1024;
-
-const RATE_KILO = 1024;
-const RATE_MEGA = RATE_KILO * 1024;
-const RATE_GIGA = RATE_MEGA * 1024;
 
 const ERROR_CODE_LIST: readonly ErrorCode[] = [
     ErrorCode.PassphraseRequired,
@@ -56,23 +52,6 @@ export const formatStorageBytes = (bytes: number): string => {
     return `${Math.round(bytes)} B`;
 };
 
-// 将网络速率格式化为 B/s、KB/s、MB/s 或 GB/s
-export const formatBytesPerSec = (bytesPerSec: number): string => {
-    if (!Number.isFinite(bytesPerSec) || bytesPerSec <= 0) {
-        return '0 B/s';
-    }
-    if (bytesPerSec >= RATE_GIGA) {
-        return `${(bytesPerSec / RATE_GIGA).toFixed(2)} GB/s`;
-    }
-    if (bytesPerSec >= RATE_MEGA) {
-        return `${(bytesPerSec / RATE_MEGA).toFixed(2)} MB/s`;
-    }
-    if (bytesPerSec >= RATE_KILO) {
-        return `${(bytesPerSec / RATE_KILO).toFixed(1)} KB/s`;
-    }
-    return `${Math.round(bytesPerSec)} B/s`;
-};
-
 // 将时间戳格式化为 HH:MM:SS
 export const formatClockTime = (timestampMs: number): string => {
     if (!Number.isFinite(timestampMs) || timestampMs <= 0) {
@@ -102,18 +81,6 @@ export const formatRelativeTime = (timestampMs: number): string => {
     }
     const diffDay = Math.floor(diffHour / 24);
     return `${diffDay} 天前`;
-};
-
-// 将原始网卡状态字符串规范为 OperState 枚举
-export const normalizeOperState = (rawState: string): OperState => {
-    const lower = rawState.trim().toLowerCase();
-    if (lower === OperState.Up) {
-        return OperState.Up;
-    }
-    if (lower === OperState.Down) {
-        return OperState.Down;
-    }
-    return OperState.Unknown;
 };
 
 // 将错误码字符串匹配为 ErrorCode 枚举

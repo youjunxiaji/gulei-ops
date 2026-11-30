@@ -4,13 +4,13 @@ import { Channel } from '@tauri-apps/api/core';
 import {
     Activity,
     AlertCircle,
+    Container,
     Cpu,
     HardDrive,
     KeyRound,
     Maximize2,
     MemoryStick,
     Minimize2,
-    Network,
     Pause,
     Play,
     RefreshCw,
@@ -27,6 +27,10 @@ import { workspaceStore } from '../stores/workspaceStore';
 import {
     ConnectionStatus,
     DiskMetric,
+    DockerAvailability,
+    DockerContainerMetric,
+    DockerContainerState,
+    DockerOverview,
     ErrorCode,
     MonitorEvent,
     MonitorSnapshot,
@@ -36,16 +40,13 @@ import {
 import {
     MonitorEventType,
     MonitorRefreshOption,
-    OperState,
     SparklinePoint,
 } from '../types/ui';
 import {
-    formatBytesPerSec,
     formatClockTime,
     formatGiBValue,
     formatStorageBytes,
     matchErrorCode,
-    normalizeOperState,
     parseErrorPayload,
 } from '../utils/format';
 import SparklineChart from './SparklineChart.vue';
@@ -135,9 +136,45 @@ const statusPill = computed<{ label: string; toneClass: string }>(() => {
     return { label: '实时', toneClass: 'is-online' };
 });
 
-const disks = computed<DiskMetric[]>(() => latestSnapshot.value?.disks ?? []);
+const dockerOverview = computed<DockerOverview | null>(() => latestSnapshot.value?.docker ?? null);
 
-const networks = computed(() => latestSnapshot.value?.networks ?? []);
+const dockerContainers = computed<DockerContainerMetric[]>(
+    () => dockerOverview.value?.containers ?? [],
+);
+
+const dockerSummaryText = computed<string>(() => {
+    const overview = dockerOverview.value;
+    if (!overview) {
+        return '--';
+    }
+    switch (overview.availability) {
+        case DockerAvailability.Available:
+            if (overview.totalCount === 0) {
+                return '0 个容器';
+            }
+            return `${overview.runningCount} / ${overview.totalCount} 运行中`;
+        case DockerAvailability.NotInstalled:
+            return '未安装';
+        case DockerAvailability.PermissionDenied:
+            return '无权限';
+        case DockerAvailability.DaemonUnavailable:
+            return '未运行';
+        case DockerAvailability.Error:
+            return '异常';
+        default:
+            return '--';
+    }
+});
+
+const isDockerNoticeWarn = computed<boolean>(() => {
+    const availability = dockerOverview.value?.availability;
+    return (
+        availability === DockerAvailability.PermissionDenied ||
+        availability === DockerAvailability.Error
+    );
+});
+
+const disks = computed<DiskMetric[]>(() => latestSnapshot.value?.disks ?? []);
 
 const cpuUsage = computed<number>(() => latestSnapshot.value?.cpuUsagePercent ?? 0);
 const memUsage = computed<number>(() => latestSnapshot.value?.memUsagePercent ?? 0);
@@ -360,17 +397,53 @@ const handlePanePointerDown = (): void => {
     emit('focus');
 };
 
-const isInterfaceUp = (rawState: string): boolean => normalizeOperState(rawState) === OperState.Up;
+const getDockerBadge = (
+    container: DockerContainerMetric,
+): { label: string; toneClass: string } => {
+    const lowerStatus = container.status.toLowerCase();
+    switch (container.state) {
+        case DockerContainerState.Running:
+            if (lowerStatus.includes('(unhealthy)')) {
+                return { label: '不健康', toneClass: 'is-danger' };
+            }
+            if (lowerStatus.includes('(health: starting)')) {
+                return { label: '启动中', toneClass: 'is-warn' };
+            }
+            return { label: '运行中', toneClass: 'is-online' };
+        case DockerContainerState.Restarting:
+            return { label: '重启中', toneClass: 'is-warn' };
+        case DockerContainerState.Paused:
+            return { label: '已暂停', toneClass: 'is-warn' };
+        case DockerContainerState.Created:
+            return { label: '已创建', toneClass: '' };
+        case DockerContainerState.Removing:
+            return { label: '移除中', toneClass: 'is-warn' };
+        case DockerContainerState.Dead:
+            return { label: '已失效', toneClass: 'is-danger' };
+        case DockerContainerState.Exited: {
+            const exitMatch = /\bexited\s*\((\d+)\)/i.exec(container.status);
+            if (exitMatch && exitMatch[1] !== '0') {
+                return { label: '异常退出', toneClass: 'is-danger' };
+            }
+            return { label: '已停止', toneClass: '' };
+        }
+        case DockerContainerState.Unknown:
+        default:
+            return { label: '未知', toneClass: '' };
+    }
+};
 
-const getInterfaceBadgeText = (rawState: string): string => {
-    const state = normalizeOperState(rawState);
-    if (state === OperState.Up) {
-        return 'UP';
+const formatDockerTooltip = (container: DockerContainerMetric): string => {
+    const lines = [
+        `容器: ${container.name}`,
+        `ID: ${container.id}`,
+        `镜像: ${container.image || '-'}`,
+        `状态: ${container.status || container.state}`,
+    ];
+    if (container.ports) {
+        lines.push(`端口: ${container.ports}`);
     }
-    if (state === OperState.Down) {
-        return 'DOWN';
-    }
-    return rawState ? rawState.toUpperCase() : 'UNKNOWN';
+    return lines.join('\n');
 };
 
 watch(
@@ -593,7 +666,66 @@ onBeforeUnmount(() => {
                     />
                 </article>
 
-                <!-- 3. 磁盘使用 -->
+                <!-- 3. Docker 容器 -->
+                <article class="metric-card">
+                    <div class="metric-card__head">
+                        <div class="metric-card__label">
+                            <Container :size="14" :stroke-width="1.9" />
+                            <span>Docker 容器</span>
+                        </div>
+                        <span class="metric-card__count tabular-nums">
+                            {{ dockerSummaryText }}
+                        </span>
+                    </div>
+
+                    <div v-if="!dockerOverview" class="list-empty">
+                        等待采集 Docker 容器状态
+                    </div>
+
+                    <div
+                        v-else-if="dockerOverview.availability !== DockerAvailability.Available"
+                        class="docker-notice"
+                        :class="{ 'is-warn': isDockerNoticeWarn }"
+                    >
+                        {{ dockerOverview.message || 'Docker 不可用' }}
+                    </div>
+
+                    <div v-else-if="dockerContainers.length === 0" class="list-empty">
+                        暂无 Docker 容器
+                    </div>
+
+                    <div v-else class="docker-list">
+                        <div
+                            v-for="container in dockerContainers"
+                            :key="container.id || container.name"
+                            class="docker-row"
+                            :title="formatDockerTooltip(container)"
+                        >
+                            <div class="docker-row__top">
+                                <span class="docker-row__name mono">
+                                    {{ container.name }}
+                                </span>
+                                <span
+                                    class="docker-row__badge"
+                                    :class="getDockerBadge(container).toneClass"
+                                >
+                                    {{ getDockerBadge(container).label }}
+                                </span>
+                            </div>
+
+                            <div class="docker-row__meta">
+                                <span class="docker-row__image mono">
+                                    {{ container.image || '--' }}
+                                </span>
+                                <span class="docker-row__status mono tabular-nums">
+                                    {{ container.status || container.state }}
+                                </span>
+                            </div>
+                        </div>
+                    </div>
+                </article>
+
+                <!-- 4. 磁盘使用 -->
                 <article class="metric-card">
                     <div class="metric-card__head">
                         <div class="metric-card__label">
@@ -639,52 +771,6 @@ onBeforeUnmount(() => {
                                 <span class="disk-row__size mono tabular-nums">
                                     {{ formatStorageBytes(disk.usedBytes) }} /
                                     {{ formatStorageBytes(disk.totalBytes) }}
-                                </span>
-                            </div>
-                        </div>
-                    </div>
-                </article>
-
-                <!-- 4. 网络接口 -->
-                <article class="metric-card">
-                    <div class="metric-card__head">
-                        <div class="metric-card__label">
-                            <Network :size="14" :stroke-width="1.9" />
-                            <span>网络接口</span>
-                        </div>
-                        <span class="metric-card__count tabular-nums">
-                            {{ networks.length }} 块网卡
-                        </span>
-                    </div>
-
-                    <div v-if="networks.length === 0" class="list-empty">
-                        暂无网卡吞吐数据
-                    </div>
-
-                    <div v-else class="net-list">
-                        <div
-                            v-for="iface in networks"
-                            :key="iface.name"
-                            class="net-row"
-                        >
-                            <div class="net-row__left">
-                                <span class="net-row__name mono" :title="iface.name">
-                                    {{ iface.name }}
-                                </span>
-                                <span
-                                    class="net-row__badge mono"
-                                    :class="{ 'is-up': isInterfaceUp(iface.operState) }"
-                                >
-                                    {{ getInterfaceBadgeText(iface.operState) }}
-                                </span>
-                            </div>
-
-                            <div class="net-row__rates mono tabular-nums">
-                                <span class="net-row__rx" title="实时下行速率">
-                                    ↓ {{ formatBytesPerSec(iface.rxBytesPerSec) }}
-                                </span>
-                                <span class="net-row__tx" title="实时上行速率">
-                                    ↑ {{ formatBytesPerSec(iface.txBytesPerSec) }}
                                 </span>
                             </div>
                         </div>
@@ -1140,70 +1226,103 @@ onBeforeUnmount(() => {
     flex-shrink: 0;
 }
 
-.net-list {
+.docker-notice {
+    padding: 10px 8px;
+    border-radius: var(--radius-xs);
+    background-color: var(--bg-surface-muted);
+    border: 1px solid var(--border-faint);
+    text-align: center;
+    font-size: 11.5px;
+    line-height: 1.45;
+    color: var(--text-muted);
+}
+
+.docker-notice.is-warn {
+    color: var(--status-warn);
+}
+
+.docker-list {
     display: flex;
     flex-direction: column;
     gap: 6px;
 }
 
-.net-row {
+.docker-row {
     display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    padding: 6px 8px;
+    flex-direction: column;
+    gap: 4px;
+    padding: 7px 9px;
     border-radius: var(--radius-xs);
     background-color: var(--bg-surface-muted);
     border: 1px solid var(--border-faint);
 }
 
-.net-row__left {
-    display: inline-flex;
+.docker-row__top {
+    display: flex;
     align-items: center;
-    gap: 6px;
-    min-width: 0;
+    justify-content: space-between;
+    gap: 8px;
 }
 
-.net-row__name {
+.docker-row__name {
     font-size: 11.5px;
     font-weight: 600;
     color: var(--text-primary);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
-    max-width: 96px;
+    min-width: 0;
 }
 
-.net-row__badge {
-    padding: 1px 5px;
+.docker-row__badge {
+    padding: 1px 6px;
     border-radius: var(--radius-xs);
-    font-size: 9.5px;
-    font-weight: 700;
+    font-size: 10px;
+    font-weight: 600;
     background-color: var(--bg-track);
     color: var(--text-muted);
-    flex-shrink: 0;
-}
-
-.net-row__badge.is-up {
-    background-color: var(--status-online-soft);
-    color: var(--status-online);
-}
-
-.net-row__rates {
-    display: inline-flex;
-    align-items: center;
-    gap: 10px;
-    font-size: 11px;
     white-space: nowrap;
     flex-shrink: 0;
 }
 
-.net-row__rx {
-    color: var(--status-info);
+.docker-row__badge.is-online {
+    background-color: var(--status-online-soft);
+    color: var(--status-online);
 }
 
-.net-row__tx {
-    color: var(--accent);
+.docker-row__badge.is-warn {
+    background-color: var(--status-warn-soft);
+    color: var(--status-warn);
+}
+
+.docker-row__badge.is-danger {
+    background-color: var(--status-danger-soft);
+    color: var(--status-danger);
+}
+
+.docker-row__meta {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 10.5px;
+}
+
+.docker-row__image {
+    color: var(--text-muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    min-width: 0;
+}
+
+.docker-row__status {
+    color: var(--text-secondary);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 55%;
+    flex-shrink: 0;
 }
 
 .monitor-pane__overlay {

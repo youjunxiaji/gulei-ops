@@ -7,13 +7,6 @@ export enum MonitorRefreshOption {
     Relaxed = 5000,
 }
 
-// 网卡运行状态枚举
-export enum OperState {
-    Up = 'up',
-    Down = 'down',
-    Unknown = 'unknown',
-}
-
 // 终端后端推送事件类型
 export enum TerminalEventType {
     Connected = 'connected',

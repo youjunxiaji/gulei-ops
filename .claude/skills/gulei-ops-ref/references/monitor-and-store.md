@@ -13,8 +13,8 @@
     - `/proc/loadavg`：解析 1M / 5M / 15M 系统负载；
     - `/proc/meminfo`：优先取 `MemTotal` 与 `MemAvailable`，旧内核缺失 `MemAvailable` 时自动回退为 `MemFree + Buffers + Cached`；
     - `df -P -B1 -x tmpfs -x devtmpfs -x squashfs -x overlay`（不兼容时回退 `df -P -k` 并换算字节）：按挂载点去重，并将 `/` 排序置顶；
-    - `/proc/net/dev` + `/sys/class/net/*/operstate`：过滤 `lo`，结合前后两次收发字节差与时间差计算实时下行/上行速率，`UP` 网卡优先排序。
-- 首次连接执行间隔 200ms 的快速双采样，使面板首帧即展示真实 CPU 使用率与网卡吞吐速率，避免首帧全 0。
+    - `docker ps -a`（Tab 分隔格式化输出）：按运行状态优先级（运行中、重启中、已暂停等）与名称排序并统计运行数；未安装 Docker、无 daemon 权限或服务未运行时返回结构化可用性状态与提示，不影响其余系统指标采集。
+- 首次连接执行间隔 200ms 的快速双采样，使面板首帧即展示真实 CPU 使用率，避免首帧全 0。
 - `MonitorSnapshot` 对 `load1m`、`load5m`、`load15m` 显式标注 `#[serde(rename = "...")]`，避免 serde 对下划线加数字的默认转换与前端类型不一致。
 - 通过命令通道支持 `refresh_monitor`（立即采样）、`set_monitor_paused`（暂停/恢复）与 `stop_monitor`（立即中止 Tokio 任务并释放 SSH 连接引用）。
 - 仅在前端保留最近 45 个点（默认 2s 间隔约 90s 窗口）的滚动内存序列，不写任何历史时序数据库。

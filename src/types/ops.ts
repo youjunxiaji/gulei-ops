@@ -64,11 +64,40 @@ export interface DiskMetric {
     usagePercent: number;
 }
 
-export interface NetworkMetric {
+export enum DockerContainerState {
+    Running = 'running',
+    Restarting = 'restarting',
+    Paused = 'paused',
+    Created = 'created',
+    Exited = 'exited',
+    Dead = 'dead',
+    Removing = 'removing',
+    Unknown = 'unknown',
+}
+
+export enum DockerAvailability {
+    Available = 'available',
+    NotInstalled = 'notInstalled',
+    PermissionDenied = 'permissionDenied',
+    DaemonUnavailable = 'daemonUnavailable',
+    Error = 'error',
+}
+
+export interface DockerContainerMetric {
+    id: string;
     name: string;
-    operState: string;
-    rxBytesPerSec: number;
-    txBytesPerSec: number;
+    image: string;
+    state: DockerContainerState;
+    status: string;
+    ports: string;
+}
+
+export interface DockerOverview {
+    availability: DockerAvailability;
+    message: string;
+    runningCount: number;
+    totalCount: number;
+    containers: DockerContainerMetric[];
 }
 
 export interface MonitorSnapshot {
@@ -80,8 +109,8 @@ export interface MonitorSnapshot {
     memUsedBytes: number;
     memTotalBytes: number;
     memUsagePercent: number;
+    docker: DockerOverview;
     disks: DiskMetric[];
-    networks: NetworkMetric[];
 }
 
 export type TerminalEvent =
