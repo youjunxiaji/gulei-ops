@@ -11,7 +11,7 @@ import {
     updatePanelRatios as apiUpdatePanelRatios,
 } from '../services/tauriApi';
 import { CloseRequestKind, SshHostConfig, WorkspaceConfig } from '../types/ops';
-import { WorkspaceModalMode } from '../types/ui';
+import { ToastNotice, ToastTone, WorkspaceModalMode } from '../types/ui';
 import { createUniqueId, normalizePanelsRatios, parseErrorPayload } from '../utils/format';
 
 const SIDEBAR_STORAGE_KEY = 'gulei-ops:sidebar-collapsed';
@@ -21,6 +21,7 @@ export const SIDEBAR_MIN_WIDTH = 180;
 export const SIDEBAR_MAX_WIDTH = 460;
 const SIDEBAR_MAX_VIEWPORT_RATIO = 0.45;
 const RATIO_DEBOUNCE_MS = 320;
+const TOAST_DURATION_MS = 2400;
 
 const readStoredSidebarCollapsed = (): boolean => {
     try {
@@ -129,11 +130,13 @@ interface WorkspaceStoreState {
     closeTabCandidate: WorkspaceConfig | null;
     closeAppCandidate: CloseRequestKind | null;
     loading: boolean;
+    refreshing: boolean;
     hostsLoading: boolean;
     savingWorkspace: boolean;
     deletingWorkspace: boolean;
     closingApp: boolean;
     errorBanner: string | null;
+    toastNotice: ToastNotice | null;
 }
 
 const state = reactive<WorkspaceStoreState>({
@@ -157,15 +160,18 @@ const state = reactive<WorkspaceStoreState>({
     closeTabCandidate: null,
     closeAppCandidate: null,
     loading: false,
+    refreshing: false,
     hostsLoading: false,
     savingWorkspace: false,
     deletingWorkspace: false,
     closingApp: false,
     errorBanner: null,
+    toastNotice: null,
 });
 
 const ratioDebounceTimers = new Map<string, ReturnType<typeof setTimeout>>();
 let reorderRequestSeq = 0;
+let toastTimer: ReturnType<typeof setTimeout> | null = null;
 
 const openWorkspaces = computed<WorkspaceConfig[]>(() =>
     state.openWorkspaceIds
@@ -197,6 +203,29 @@ const dismissErrorBanner = (): void => {
 
 const setErrorBanner = (message: string): void => {
     state.errorBanner = message;
+};
+
+const dismissToast = (): void => {
+    if (toastTimer) {
+        clearTimeout(toastTimer);
+        toastTimer = null;
+    }
+    state.toastNotice = null;
+};
+
+const showToast = (message: string, tone: ToastTone = ToastTone.Success): void => {
+    if (toastTimer) {
+        clearTimeout(toastTimer);
+        toastTimer = null;
+    }
+    state.toastNotice = {
+        tone,
+        message,
+    };
+    toastTimer = setTimeout(() => {
+        state.toastNotice = null;
+        toastTimer = null;
+    }, TOAST_DURATION_MS);
 };
 
 const getHostByAlias = (alias: string): SshHostConfig | null =>
@@ -234,11 +263,61 @@ const refreshHosts = async (): Promise<void> => {
     state.hostsLoading = true;
     try {
         state.hosts = await apiListSshHosts();
+        showToast(`已刷新 SSH 主机（${state.hosts.length} 台）`, ToastTone.Success);
     } catch (error) {
+        dismissToast();
         const parsed = parseErrorPayload(error);
         setErrorBanner(`加载 SSH 主机失败：${parsed.message}`);
     } finally {
         state.hostsLoading = false;
+    }
+};
+
+const applyLoadedConfig = (hosts: SshHostConfig[], workspaces: WorkspaceConfig[]): void => {
+    const normalizedWorkspaces = workspaces.map((ws) => ({
+        ...ws,
+        panels: normalizePanelsRatios(ws.panels),
+    }));
+    const validIds = new Set(normalizedWorkspaces.map((ws) => ws.id));
+
+    state.hosts = hosts;
+    state.workspaces = normalizedWorkspaces;
+
+    const removedOpenIds = state.openWorkspaceIds.filter((id) => !validIds.has(id));
+    if (removedOpenIds.length > 0) {
+        removedOpenIds.forEach((id) => {
+            const pendingTimer = ratioDebounceTimers.get(id);
+            if (pendingTimer) {
+                clearTimeout(pendingTimer);
+                ratioDebounceTimers.delete(id);
+            }
+            delete state.reconnectTokens[id];
+        });
+        state.openWorkspaceIds = state.openWorkspaceIds.filter((id) => validIds.has(id));
+    }
+
+    if (state.activeWorkspaceId && !state.openWorkspaceIds.includes(state.activeWorkspaceId)) {
+        state.activeWorkspaceId = state.openWorkspaceIds[0] ?? null;
+    }
+
+    if (state.activeWorkspaceId) {
+        const activeWs = normalizedWorkspaces.find((ws) => ws.id === state.activeWorkspaceId) ?? null;
+        if (!activeWs) {
+            state.activePanelId = null;
+        } else if (!activeWs.panels.some((panel) => panel.id === state.activePanelId)) {
+            state.activePanelId = activeWs.panels[0]?.id ?? null;
+        }
+    } else {
+        state.activePanelId = null;
+    }
+
+    if (state.deleteCandidate) {
+        state.deleteCandidate =
+            normalizedWorkspaces.find((ws) => ws.id === state.deleteCandidate?.id) ?? null;
+    }
+    if (state.closeTabCandidate) {
+        state.closeTabCandidate =
+            normalizedWorkspaces.find((ws) => ws.id === state.closeTabCandidate?.id) ?? null;
     }
 };
 
@@ -247,16 +326,37 @@ const init = async (): Promise<void> => {
     state.errorBanner = null;
     try {
         const [hosts, workspaces] = await Promise.all([apiListSshHosts(), apiListWorkspaces()]);
-        state.hosts = hosts;
-        state.workspaces = workspaces.map((ws) => ({
-            ...ws,
-            panels: normalizePanelsRatios(ws.panels),
-        }));
+        applyLoadedConfig(hosts, workspaces);
     } catch (error) {
         const parsed = parseErrorPayload(error);
         setErrorBanner(`初始化配置失败：${parsed.message}`);
     } finally {
         state.loading = false;
+    }
+};
+
+const refreshAll = async (): Promise<void> => {
+    if (state.refreshing) {
+        return;
+    }
+    state.refreshing = true;
+    state.hostsLoading = true;
+    state.errorBanner = null;
+    reorderRequestSeq += 1;
+    try {
+        const [hosts, workspaces] = await Promise.all([apiListSshHosts(), apiListWorkspaces()]);
+        applyLoadedConfig(hosts, workspaces);
+        showToast(
+            `已刷新：${state.workspaces.length} 个工作区，${state.hosts.length} 台主机`,
+            ToastTone.Success,
+        );
+    } catch (error) {
+        dismissToast();
+        const parsed = parseErrorPayload(error);
+        setErrorBanner(`刷新工作区与 SSH 主机失败：${parsed.message}`);
+    } finally {
+        state.refreshing = false;
+        state.hostsLoading = false;
     }
 };
 
@@ -604,6 +704,7 @@ export const workspaceStore = {
     activeWorkspace,
     filteredWorkspaces,
     init,
+    refreshAll,
     refreshHosts,
     openWorkspace,
     closeWorkspaceTab,
@@ -640,4 +741,6 @@ export const workspaceStore = {
     setHostPassphrase,
     clearPassphraseForHost,
     dismissErrorBanner,
+    showToast,
+    dismissToast,
 };

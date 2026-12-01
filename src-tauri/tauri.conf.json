@@ -1,5 +1,5 @@
 {
-    "$schema": "https://schema.tauri.app/config/2",
+    "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
     "productName": "gulei-ops",
     "version": "0.1.0",
     "identifier": "com.gulei.ops",
@@ -19,6 +19,7 @@
                 "height": 900,
                 "minWidth": 960,
                 "minHeight": 600,
+                "maximized": true,
                 "resizable": true,
                 "titleBarStyle": "Overlay",
                 "hiddenTitle": true

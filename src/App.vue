@@ -3,7 +3,9 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { Channel } from '@tauri-apps/api/core';
 import {
     AlertCircle,
+    CheckCircle2,
     Command,
+    Info,
     LogOut,
     Plus,
     Power,
@@ -20,6 +22,7 @@ import { registerCloseGuard } from './services/tauriApi';
 import { themeStore } from './stores/themeStore';
 import { workspaceStore } from './stores/workspaceStore';
 import { CloseRequestEvent, CloseRequestKind } from './types/ops';
+import { ToastTone } from './types/ui';
 
 const closeTabConfirmBtnRef = ref<HTMLButtonElement | null>(null);
 const closeAppConfirmBtnRef = ref<HTMLButtonElement | null>(null);
@@ -28,6 +31,7 @@ const openWorkspaces = workspaceStore.openWorkspaces;
 const workspacesCount = computed(() => workspaceStore.state.workspaces.length);
 const activeWorkspaceId = computed(() => workspaceStore.state.activeWorkspaceId);
 const errorBanner = computed(() => workspaceStore.state.errorBanner);
+const toastNotice = computed(() => workspaceStore.state.toastNotice);
 const deleteCandidate = computed(() => workspaceStore.state.deleteCandidate);
 const deletingWorkspace = computed(() => workspaceStore.state.deletingWorkspace);
 const closeTabCandidate = computed(() => workspaceStore.state.closeTabCandidate);
@@ -259,6 +263,33 @@ onBeforeUnmount(() => {
 
         <WorkspaceModal />
         <HostsDrawer />
+
+        <!-- 全局轻量操作反馈提示 -->
+        <Teleport to="body">
+            <Transition name="ops-toast">
+                <div
+                    v-if="toastNotice"
+                    class="ops-toast"
+                    :class="`ops-toast--${toastNotice.tone}`"
+                    role="status"
+                    aria-live="polite"
+                >
+                    <CheckCircle2
+                        v-if="toastNotice.tone === ToastTone.Success"
+                        class="ops-toast__icon"
+                        :size="14"
+                        :stroke-width="2.1"
+                    />
+                    <Info
+                        v-else
+                        class="ops-toast__icon"
+                        :size="14"
+                        :stroke-width="2.1"
+                    />
+                    <span class="ops-toast__text tabular-nums">{{ toastNotice.message }}</span>
+                </div>
+            </Transition>
+        </Teleport>
 
         <!-- 关闭工作区标签二次确认弹窗 -->
         <Teleport to="body">
@@ -672,5 +703,57 @@ onBeforeUnmount(() => {
     align-items: center;
     justify-content: flex-end;
     gap: 8px;
+}
+
+.ops-toast {
+    position: fixed;
+    top: calc(var(--topbar-height) + 12px);
+    left: 50%;
+    transform: translateX(-50%);
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    max-width: min(440px, calc(100vw - 32px));
+    padding: 7px 13px;
+    border-radius: 999px;
+    background-color: var(--bg-floating);
+    border: 1px solid var(--border-strong);
+    box-shadow: var(--shadow-card);
+    backdrop-filter: blur(8px);
+    color: var(--text-primary);
+    font-size: 12px;
+    font-weight: 500;
+    line-height: 1.3;
+    pointer-events: none;
+    z-index: 65;
+}
+
+.ops-toast__icon {
+    flex-shrink: 0;
+}
+
+.ops-toast--success .ops-toast__icon {
+    color: var(--status-online);
+}
+
+.ops-toast--info .ops-toast__icon {
+    color: var(--status-info);
+}
+
+.ops-toast__text {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.ops-toast-enter-active,
+.ops-toast-leave-active {
+    transition: opacity var(--transition-base), transform var(--transition-base);
+}
+
+.ops-toast-enter-from,
+.ops-toast-leave-to {
+    opacity: 0;
+    transform: translate(-50%, -6px);
 }
 </style>

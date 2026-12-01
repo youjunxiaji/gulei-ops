@@ -35,6 +35,18 @@ export enum AppTheme {
     Dark = 'dark',
 }
 
+// 轻量全局提示语气枚举
+export enum ToastTone {
+    Success = 'success',
+    Info = 'info',
+}
+
+// 轻量全局提示数据结构
+export interface ToastNotice {
+    tone: ToastTone;
+    message: string;
+}
+
 // 折线图数据点结构
 export interface SparklinePoint {
     timestampMs: number;

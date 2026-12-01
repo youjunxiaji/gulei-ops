@@ -40,6 +40,12 @@ description: "在 gulei-ops 中编写或运行 Rust 单元测试、前端类型�
 
 1. 打包前依次通过 `npm run typecheck`、`npm run build`、`cargo test`、`cargo clippy --all-targets -- -D warnings`。
 2. 在项目根目录执行 `npm run tauri build`，默认仅生成 `.app`（位于 `src-tauri/target/release/bundle/macos/gulei-ops.app`），不触发 `.dmg` 的 Finder 挂载排版窗口；如需对外分发镜像再执行 `npm run tauri build -- --bundles dmg`。
-3. 确认应用图标（`src-tauri/icons/`）与内置字体（`src/assets/fonts/`）已随打包生效。
+3. 确认应用图标（`src-tauri/icons/`）、内置字体（`src/assets/fonts/`）与 `src-tauri/Info.plist` 中的 `NSLocalNetworkUsageDescription` 已随打包生效。
 4. 使用 `rm -rf /Applications/gulei-ops.app && ditto src-tauri/target/release/bundle/macos/gulei-ops.app /Applications/gulei-ops.app` 覆盖安装到本机 `/Applications/` 目录。
-5. 确认 `/Applications/gulei-ops.app/Contents/MacOS` 完好后，删除临时产物目录 `src-tauri/target/release/bundle/`（保留 `target/release/` 编译缓存），避免 Spotlight 与清理工具重复扫描。
+5. 使用本机登录钥匙串中已信任的固定自签名证书对整个 `.app` 重新签名，绑定 `Info.plist` 与稳定的 Bundle ID 身份（避免每次重打包后 macOS 撤销同网段局域网 SSH 所需的本地网络权限）：
+    ```bash
+    codesign --force --deep --sign "gulei-ops Local Code Sign" /Applications/gulei-ops.app
+    codesign --verify --deep --strict --verbose=2 /Applications/gulei-ops.app
+    ```
+    若更换新开发机尚未创建该证书，可先通过 `security find-identity -v -p codesigning` 核对；不存在时使用 `/usr/bin/openssl` 生成 `CN=gulei-ops Local Code Sign`（带 `codeSigning` 扩展）的自签名证书，经 `security import` 导入登录钥匙串并以 `security add-trusted-cert -r trustRoot -p codeSign` 设为代码签名信任后再执行签名。
+6. 确认 `/Applications/gulei-ops.app/Contents/MacOS` 与签名状态完好（`codesign -dvvv /Applications/gulei-ops.app` 显示 `Identifier=com.gulei.ops` 且 `Info.plist` 已绑定）后，删除临时产物目录 `src-tauri/target/release/bundle/`（保留 `target/release/` 编译缓存），避免 Spotlight、LaunchServices 与清理工具重复扫描。

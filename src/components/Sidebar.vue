@@ -1,6 +1,16 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
-import { Copy, GripVertical, Pencil, Plus, Search, Server, Trash2, X } from '@lucide/vue';
+import {
+    Copy,
+    GripVertical,
+    Pencil,
+    Plus,
+    RefreshCw,
+    Search,
+    Server,
+    Trash2,
+    X,
+} from '@lucide/vue';
 import {
     SIDEBAR_MAX_WIDTH,
     SIDEBAR_MIN_WIDTH,
@@ -11,18 +21,23 @@ import { formatRelativeTime } from '../utils/format';
 import { usePointerReorder } from '../utils/usePointerReorder';
 
 const RESIZE_KEYBOARD_STEP_PX = 12;
+const REFRESH_MIN_SPIN_MS = 450;
 
 const nowTick = ref<number>(Date.now());
 const sidebarListRef = ref<HTMLElement | null>(null);
 const resizingSidebar = ref<boolean>(false);
+const refreshAnimating = ref<boolean>(false);
 
 let relativeTimer: ReturnType<typeof setInterval> | null = null;
+let refreshSpinTimer: ReturnType<typeof setTimeout> | null = null;
 let resizeStartX = 0;
 let resizeStartWidth = 0;
 
 const collapsed = computed(() => workspaceStore.state.sidebarCollapsed);
 const sidebarWidth = computed(() => workspaceStore.state.sidebarWidth);
 const hostsCount = computed(() => workspaceStore.state.hosts.length);
+const refreshing = computed(() => workspaceStore.state.refreshing);
+const isRefreshingIcon = computed(() => refreshing.value || refreshAnimating.value);
 const filteredWorkspaces = workspaceStore.filteredWorkspaces;
 const activeWorkspaceId = computed(() => workspaceStore.state.activeWorkspaceId);
 const searchQuery = computed({
@@ -83,6 +98,21 @@ const handleRequestDelete = (workspace: WorkspaceConfig): void => {
 
 const handleClearSearch = (): void => {
     searchQuery.value = '';
+};
+
+const handleRefreshWorkspaces = (): void => {
+    if (refreshing.value) {
+        return;
+    }
+    refreshAnimating.value = true;
+    if (refreshSpinTimer) {
+        clearTimeout(refreshSpinTimer);
+    }
+    refreshSpinTimer = setTimeout(() => {
+        refreshAnimating.value = false;
+        refreshSpinTimer = null;
+    }, REFRESH_MIN_SPIN_MS);
+    void workspaceStore.refreshAll();
 };
 
 const handleSidebarResizeMove = (event: PointerEvent): void => {
@@ -167,6 +197,10 @@ onBeforeUnmount(() => {
         clearInterval(relativeTimer);
         relativeTimer = null;
     }
+    if (refreshSpinTimer) {
+        clearTimeout(refreshSpinTimer);
+        refreshSpinTimer = null;
+    }
 });
 </script>
 
@@ -234,7 +268,23 @@ onBeforeUnmount(() => {
 
             <div class="sidebar__section-label">
                 <span>工作区</span>
-                <span class="sidebar__section-count tabular-nums">{{ displayWorkspaces.length }}</span>
+                <div class="sidebar__section-meta">
+                    <span class="sidebar__section-count tabular-nums">{{ displayWorkspaces.length }}</span>
+                    <button
+                        type="button"
+                        class="ops-icon-btn sidebar__refresh-btn"
+                        :disabled="refreshing"
+                        title="刷新工作区与 SSH 主机列表"
+                        aria-label="刷新工作区与 SSH 主机列表"
+                        @click="handleRefreshWorkspaces"
+                    >
+                        <RefreshCw
+                            :size="12"
+                            :stroke-width="2"
+                            :class="{ 'ops-spin': isRefreshingIcon }"
+                        />
+                    </button>
+                </div>
             </div>
 
             <div
@@ -568,8 +618,20 @@ onBeforeUnmount(() => {
     letter-spacing: 0.03em;
 }
 
+.sidebar__section-meta {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+}
+
 .sidebar__section-count {
     font-size: 11px;
+    color: var(--text-muted);
+}
+
+.sidebar__refresh-btn {
+    width: 20px;
+    height: 20px;
     color: var(--text-muted);
 }
 

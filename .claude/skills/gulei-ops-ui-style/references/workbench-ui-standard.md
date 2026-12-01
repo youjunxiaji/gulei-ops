@@ -17,10 +17,10 @@
 
 ## 二、窗口与整体布局
 
-- 主窗口在 `src-tauri/tauri.conf.json` 使用 macOS `titleBarStyle: "Overlay"` + `hiddenTitle: true`。
+- 主窗口在 `src-tauri/tauri.conf.json` 默认以最大化启动（`maximized: true`，铺满当前桌面可用区域、保留菜单栏与 Dock），并使用 macOS `titleBarStyle: "Overlay"` + `hiddenTitle: true`。
 - `TopTabBar.vue` 左侧预留 `78px` 避让红绿灯按钮；仅空白拖拽区域设置 `data-tauri-drag-region`，所有标签、关闭按钮与工具按钮均不可被拖拽区域吞掉点击事件。
 - 左侧边栏默认宽 `236px`，右缘提供拖拽调宽分隔条（范围 `180px`~`460px`，且受当前窗口宽度 45% 夹紧，双击或按 `Home` 恢复默认）并支持平滑收起；宽度与折叠状态分别持久化在 `localStorage` 键 `gulei-ops:sidebar-width` 与 `gulei-ops:sidebar-collapsed`。
-- 左侧侧边栏工作区列表通过 Pointer Events（`src/utils/usePointerReorder.ts`）支持拖拽排序，保持 `workspaces.json` 中的自定义顺序且不因点击打开重新按 `lastUsedAt` 跳动。
+- 左侧侧边栏工作区列表通过 Pointer Events（`src/utils/usePointerReorder.ts`）支持拖拽排序，保持 `workspaces.json` 中的自定义顺序且不因点击打开重新按 `lastUsedAt` 跳动；分节栏右侧提供手动刷新按钮，点击并行重载 `workspaces.json` 与 `~/.ssh/config`，刷新成功后顶部弹出轻量自动消失 Toast 反馈最新工作区与主机数量，且不影响已打开的工作区会话。
 - 全局快捷键：`Cmd+B` 切换侧边栏，`Cmd+N` 打开新建工作区弹窗，`Cmd+W` 触发当前活动工作区标签的关闭二次确认（无已打开标签时不关闭窗口；关闭窗口改用 `Cmd+Shift+W` 或 `Cmd+Q` 退出）；在终端聚焦时经 `attachCustomKeyEventHandler` 放行，不被终端吞掉。
 - 关闭工作区标签（`Cmd+W`、点击标签 `×` 或中键标签）始终弹出二次确认弹窗；关闭主窗口或退出应用（红绿灯、`Cmd+Shift+W`、`Cmd+Q`）仅在存在已打开的工作区标签时弹窗二次确认并列出受影响标签，无打开标签时直接关闭退出。确认弹窗打开时自动聚焦确认按钮，支持 `Enter` 确认与 `Esc` 取消，避免误触断开远程会话。
 
