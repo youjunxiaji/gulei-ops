@@ -58,6 +58,7 @@ interface Props {
     hostInfo: SshHostConfig | null;
     isFocused: boolean;
     isMaximized: boolean;
+    isWorkspaceVisible: boolean;
     reconnectToken: number;
 }
 
@@ -68,7 +69,7 @@ const emit = defineEmits<{
     'toggle-maximize': [];
 }>();
 
-const MAX_HISTORY_POINTS = 45;
+const MAX_HISTORY_POINTS = 48;
 const DANGER_THRESHOLD = 85;
 const WARN_THRESHOLD = 70;
 
@@ -621,6 +622,9 @@ onBeforeUnmount(() => {
                         unit="%"
                         :danger-threshold="DANGER_THRESHOLD"
                         :height="74"
+                        :sample-interval-ms="effectiveIntervalMs"
+                        :paused="paused"
+                        :is-visible="isWorkspaceVisible"
                     />
                 </article>
 
@@ -663,6 +667,9 @@ onBeforeUnmount(() => {
                         unit="%"
                         :danger-threshold="DANGER_THRESHOLD"
                         :height="74"
+                        :sample-interval-ms="effectiveIntervalMs"
+                        :paused="paused"
+                        :is-visible="isWorkspaceVisible"
                     />
                 </article>
 

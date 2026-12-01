@@ -5,7 +5,7 @@ description: "在 gulei-ops 中编写或运行 Rust 单元测试、前端类型�
 
 # gulei-ops 验证与发布
 
-架构与接口预期先查 [gulei-ops-ref](../gulei-ops-ref/SKILL.md)，界面标准查 [gulei-ops-ui-style](../gulei-ops-ui-style/SKILL.md)，完整命令沿用[项目规则](../../../CLAUDE.md)。
+架构与接口预期先查 [gulei-ops-ref](../gulei-ops-ref/SKILL.md)，界面标准查 [gulei-ops-ui-style](../gulei-ops-ui-style/SKILL.md)，完整命令沿用[项目规则](../../../AGENTS.md)。
 
 ## 验证分层
 

@@ -1,6 +1,9 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
-import { SparklinePoint } from '../types/ui';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import uPlot from 'uplot';
+import 'uplot/dist/uPlot.min.css';
+import { themeStore } from '../stores/themeStore';
+import { MonitorRefreshOption, SparklinePoint } from '../types/ui';
 import { formatClockTime } from '../utils/format';
 
 interface Props {
@@ -10,6 +13,9 @@ interface Props {
     accentColor?: string;
     dangerThreshold?: number;
     height?: number;
+    sampleIntervalMs?: number;
+    paused?: boolean;
+    isVisible?: boolean;
 }
 
 const props = withDefaults(defineProps<Props>(), {
@@ -18,26 +24,69 @@ const props = withDefaults(defineProps<Props>(), {
     accentColor: 'var(--accent)',
     dangerThreshold: 85,
     height: 76,
+    sampleIntervalMs: MonitorRefreshOption.Standard,
+    paused: false,
+    isVisible: true,
 });
 
-const containerRef = ref<HTMLElement | null>(null);
-const svgWidth = ref<number>(280);
-const hoverIndex = ref<number | null>(null);
+interface ChartPalette {
+    accent: string;
+    danger: string;
+    grid: string;
+    cardBg: string;
+}
 
-const gradientId = `spark-grad-${Math.random().toString(36).slice(2, 10)}`;
+interface HoveredInfo {
+    timestampMs: number;
+    value: number;
+}
 
-let resizeObserver: ResizeObserver | null = null;
-
+// 可视时间窗按固定采样间隔数锁定，避免初始阶段曲线横向挤压变形
+const VISIBLE_INTERVAL_COUNT = 44;
+const MIN_WINDOW_MS = 10_000;
+const TICK_ROW_HEIGHT = 15;
+const PAD_TOP = 6;
+const PAD_RIGHT = 6;
+const PAD_BOTTOM = 4;
 const PAD_LEFT = 4;
-const PAD_RIGHT = 4;
-const PAD_TOP = 8;
-const PAD_BOTTOM = 18;
+const MAX_FRAME_DELTA_MS = 50;
+const LINE_WIDTH_CSS = 1.75;
+const HOVER_SNAP_MAX_PX = 36;
 
-const plotWidth = computed(() => Math.max(20, svgWidth.value - PAD_LEFT - PAD_RIGHT));
-const plotHeight = computed(() => Math.max(16, props.height - PAD_TOP - PAD_BOTTOM));
-const baselineY = computed(() => PAD_TOP + plotHeight.value);
+const containerRef = ref<HTMLElement | null>(null);
+const plotHostRef = ref<HTMLElement | null>(null);
+const hoveredInfo = ref<HoveredInfo | null>(null);
+const tickWindowEndSec = ref<number>(0);
 
-const effectiveMax = computed(() => {
+let chart: uPlot | null = null;
+let resizeObserver: ResizeObserver | null = null;
+let reducedMotionQuery: MediaQueryList | null = null;
+let prefersReducedMotion = false;
+let isHovering = false;
+let isDocumentHidden = typeof document !== 'undefined' ? document.hidden : false;
+let rafId: number | null = null;
+let lastFramePerfMs = 0;
+
+let plotWidth = 280;
+let displayEndMs = 0;
+let dataTimestampsSec: number[] = [];
+let dataValues: number[] = [];
+let normalizedPoints: SparklinePoint[] = [];
+
+const palette: ChartPalette = {
+    accent: '#F59E0B',
+    danger: '#EF4444',
+    grid: 'rgba(148, 163, 184, 0.14)',
+    cardBg: '#182030',
+};
+
+const plotHeight = computed<number>(() => Math.max(36, props.height - TICK_ROW_HEIGHT));
+
+const windowDurationMs = computed<number>(() =>
+    Math.max(MIN_WINDOW_MS, props.sampleIntervalMs * VISIBLE_INTERVAL_COUNT),
+);
+
+const effectiveMax = computed<number>(() => {
     const peak = props.points.reduce((max, pt) => (pt.value > max ? pt.value : max), 0);
     return Math.max(props.maxValue, peak, 1);
 });
@@ -46,150 +95,696 @@ const latestPoint = computed<SparklinePoint | null>(() =>
     props.points.length > 0 ? props.points[props.points.length - 1] : null,
 );
 
-const isDanger = computed(() =>
-    latestPoint.value !== null && latestPoint.value.value >= props.dangerThreshold,
+const isDanger = computed<boolean>(
+    () => latestPoint.value !== null && latestPoint.value.value >= props.dangerThreshold,
 );
 
-const activeStrokeColor = computed(() =>
-    isDanger.value ? 'var(--status-danger)' : props.accentColor,
-);
-
-interface PlotCoord {
-    x: number;
-    y: number;
-    point: SparklinePoint;
-}
-
-const coords = computed<PlotCoord[]>(() => {
-    const count = props.points.length;
-    if (count === 0) {
-        return [];
-    }
-    const maxVal = effectiveMax.value;
-    return props.points.map((point, index) => {
-        const clamped = Math.max(0, Math.min(maxVal, point.value));
-        const x =
-            count === 1
-                ? PAD_LEFT + plotWidth.value
-                : PAD_LEFT + (index / (count - 1)) * plotWidth.value;
-        const y = PAD_TOP + plotHeight.value - (clamped / maxVal) * plotHeight.value;
-        return { x, y, point };
-    });
-});
-
-// 使用单调平缓的贝塞尔控制点构造曲线，避免超调越界
-const linePath = computed<string>(() => {
-    const list = coords.value;
-    if (list.length === 0) {
-        return '';
-    }
-    if (list.length === 1) {
-        const only = list[0];
-        return `M ${PAD_LEFT.toFixed(1)} ${only.y.toFixed(1)} L ${only.x.toFixed(1)} ${only.y.toFixed(1)}`;
-    }
-    let path = `M ${list[0].x.toFixed(1)} ${list[0].y.toFixed(1)}`;
-    for (let i = 0; i < list.length - 1; i += 1) {
-        const current = list[i];
-        const next = list[i + 1];
-        const midX = (current.x + next.x) / 2;
-        path += ` C ${midX.toFixed(1)} ${current.y.toFixed(1)}, ${midX.toFixed(1)} ${next.y.toFixed(1)}, ${next.x.toFixed(1)} ${next.y.toFixed(1)}`;
-    }
-    return path;
-});
-
-const areaPath = computed<string>(() => {
-    const list = coords.value;
-    if (list.length === 0) {
-        return '';
-    }
-    const base = baselineY.value.toFixed(1);
-    if (list.length === 1) {
-        const only = list[0];
-        return `M ${PAD_LEFT.toFixed(1)} ${base} L ${PAD_LEFT.toFixed(1)} ${only.y.toFixed(1)} L ${only.x.toFixed(1)} ${only.y.toFixed(1)} L ${only.x.toFixed(1)} ${base} Z`;
-    }
-    const first = list[0];
-    const last = list[list.length - 1];
-    return `${linePath.value} L ${last.x.toFixed(1)} ${base} L ${first.x.toFixed(1)} ${base} Z`;
-});
-
-const referenceLines = computed(() => [
-    { ratio: 0, y: PAD_TOP },
-    { ratio: 0.5, y: PAD_TOP + plotHeight.value * 0.5 },
-    { ratio: 1, y: baselineY.value },
-]);
-
-const timeTicks = computed(() => {
-    const list = props.points;
-    if (list.length === 0) {
+const timeTicks = computed<{ start: string; mid: string; end: string }>(() => {
+    if (props.points.length === 0 || tickWindowEndSec.value <= 0) {
         return { start: '--:--:--', mid: '', end: '--:--:--' };
     }
-    if (list.length === 1) {
-        return { start: '', mid: '', end: formatClockTime(list[0].timestampMs) };
-    }
-    const midIdx = Math.floor((list.length - 1) / 2);
+    const endMs = tickWindowEndSec.value * 1000;
+    const startMs = endMs - windowDurationMs.value;
+    const midMs = startMs + windowDurationMs.value / 2;
     return {
-        start: formatClockTime(list[0].timestampMs),
-        mid: list.length >= 3 ? formatClockTime(list[midIdx].timestampMs) : '',
-        end: formatClockTime(list[list.length - 1].timestampMs),
+        start: formatClockTime(startMs),
+        mid: formatClockTime(midMs),
+        end: formatClockTime(endMs),
     };
 });
 
-const hoveredCoord = computed<PlotCoord | null>(() => {
-    if (hoverIndex.value === null) {
-        return null;
+const resolveCssColor = (raw: string, styles: CSSStyleDeclaration, fallback: string): string => {
+    const trimmed = raw.trim();
+    const varMatch = /^var\(\s*(--[^,\s)]+)(?:\s*,\s*([^)]+))?\s*\)$/.exec(trimmed);
+    if (varMatch) {
+        const resolved = styles.getPropertyValue(varMatch[1]).trim();
+        if (resolved) {
+            return resolved;
+        }
+        if (varMatch[2]) {
+            return varMatch[2].trim();
+        }
+        return fallback;
     }
-    return coords.value[hoverIndex.value] ?? null;
-});
+    return trimmed || fallback;
+};
 
-const handleMouseMove = (event: MouseEvent): void => {
-    const list = coords.value;
-    const el = containerRef.value;
-    if (!el || list.length === 0) {
-        hoverIndex.value = null;
+const withAlpha = (color: string, alpha: number): string => {
+    const clampedAlpha = Math.max(0, Math.min(1, alpha));
+    const trimmed = color.trim();
+
+    if (trimmed.startsWith('#')) {
+        const hex = trimmed.slice(1);
+        let r = 0;
+        let g = 0;
+        let b = 0;
+        if (hex.length === 3) {
+            r = parseInt(hex[0] + hex[0], 16);
+            g = parseInt(hex[1] + hex[1], 16);
+            b = parseInt(hex[2] + hex[2], 16);
+        } else if (hex.length >= 6) {
+            r = parseInt(hex.slice(0, 2), 16);
+            g = parseInt(hex.slice(2, 4), 16);
+            b = parseInt(hex.slice(4, 6), 16);
+        }
+        return `rgba(${r}, ${g}, ${b}, ${clampedAlpha})`;
+    }
+
+    const rgbMatch = /^rgba?\(\s*([\d.]+)\s*[,\s]\s*([\d.]+)\s*[,\s]\s*([\d.]+)/.exec(trimmed);
+    if (rgbMatch) {
+        return `rgba(${rgbMatch[1]}, ${rgbMatch[2]}, ${rgbMatch[3]}, ${clampedAlpha})`;
+    }
+
+    return trimmed;
+};
+
+const refreshPalette = (): void => {
+    if (typeof window === 'undefined') {
         return;
     }
-    const rect = el.getBoundingClientRect();
-    const localX = event.clientX - rect.left;
+    const styles = getComputedStyle(document.documentElement);
+    palette.accent = resolveCssColor(props.accentColor, styles, '#F59E0B');
+    palette.danger = resolveCssColor('var(--status-danger)', styles, '#EF4444');
+    palette.grid = resolveCssColor('var(--chart-grid)', styles, 'rgba(148, 163, 184, 0.14)');
+    palette.cardBg = resolveCssColor('var(--bg-card)', styles, '#182030');
+};
 
-    let closestIdx = 0;
-    let minDistance = Infinity;
-    for (let i = 0; i < list.length; i += 1) {
-        const dist = Math.abs(list[i].x - localX);
-        if (dist < minDistance) {
-            minDistance = dist;
-            closestIdx = i;
+const getActiveStrokeColor = (): string => (isDanger.value ? palette.danger : palette.accent);
+
+// 使用与 uPlot.paths.spline 一致的 Fritsch-Carlson 单调三次插值求视窗右端点的值，保证末端亮点紧贴曲线
+const interpolateMonotoneValue = (xs: number[], ys: number[], targetX: number): number | null => {
+    const n = xs.length;
+    if (n === 0) {
+        return null;
+    }
+    if (n === 1 || targetX <= xs[0]) {
+        return ys[0];
+    }
+    if (targetX >= xs[n - 1]) {
+        return ys[n - 1];
+    }
+
+    let segIdx = n - 2;
+    for (let i = n - 2; i >= 0; i -= 1) {
+        if (targetX >= xs[i]) {
+            segIdx = i;
+            break;
         }
     }
-    hoverIndex.value = closestIdx;
+
+    const x0 = xs[segIdx];
+    const x1 = xs[segIdx + 1];
+    const h = x1 - x0;
+    if (h <= 0) {
+        return ys[segIdx + 1];
+    }
+
+    const secants: number[] = new Array(n - 1);
+    for (let i = 0; i < n - 1; i += 1) {
+        const dx = xs[i + 1] - xs[i];
+        secants[i] = dx > 0 ? (ys[i + 1] - ys[i]) / dx : 0;
+    }
+
+    const slopes: number[] = new Array(n);
+    slopes[0] = secants[0];
+    slopes[n - 1] = secants[n - 2];
+    for (let i = 1; i < n - 1; i += 1) {
+        const prev = secants[i - 1];
+        const curr = secants[i];
+        if (prev === 0 || curr === 0 || (prev > 0) !== (curr > 0)) {
+            slopes[i] = 0;
+        } else {
+            const dxPrev = xs[i] - xs[i - 1];
+            const dxCurr = xs[i + 1] - xs[i];
+            const common = dxPrev + dxCurr;
+            slopes[i] = (3 * common) / ((common + dxCurr) / prev + (common + dxPrev) / curr);
+        }
+    }
+
+    const m0 = slopes[segIdx];
+    const m1 = slopes[segIdx + 1];
+    const t = (targetX - x0) / h;
+    const t2 = t * t;
+    const t3 = t2 * t;
+    const h00 = 2 * t3 - 3 * t2 + 1;
+    const h10 = t3 - 2 * t2 + t;
+    const h01 = -2 * t3 + 3 * t2;
+    const h11 = t3 - t2;
+
+    return h00 * ys[segIdx] + h10 * h * m0 + h01 * ys[segIdx + 1] + h11 * h * m1;
+};
+
+const syncTickWindowSec = (endMs: number): void => {
+    const nextSec = endMs > 0 ? Math.floor(endMs / 1000) : 0;
+    if (tickWindowEndSec.value !== nextSec) {
+        tickWindowEndSec.value = nextSec;
+    }
+};
+
+const applyXScale = (): void => {
+    if (!chart || displayEndMs <= 0) {
+        return;
+    }
+    const maxSec = displayEndMs / 1000;
+    const minSec = (displayEndMs - windowDurationMs.value) / 1000;
+    chart.setScale('x', { min: minSec, max: maxSec });
+    syncTickWindowSec(displayEndMs);
+};
+
+const stopAnimationLoop = (): void => {
+    if (rafId !== null) {
+        cancelAnimationFrame(rafId);
+        rafId = null;
+    }
+    lastFramePerfMs = 0;
+};
+
+const canAnimate = (): boolean =>
+    Boolean(chart) &&
+    props.isVisible &&
+    !isHovering &&
+    !isDocumentHidden &&
+    !prefersReducedMotion &&
+    normalizedPoints.length >= 2;
+
+const stepScrollFrame = (nowPerfMs: number): void => {
+    rafId = null;
+    if (!canAnimate()) {
+        lastFramePerfMs = 0;
+        return;
+    }
+
+    const latestTs = normalizedPoints[normalizedPoints.length - 1].timestampMs;
+    const lag = latestTs - displayEndMs;
+    if (lag <= 0.5) {
+        if (displayEndMs !== latestTs) {
+            displayEndMs = latestTs;
+            applyXScale();
+        }
+        lastFramePerfMs = 0;
+        return;
+    }
+
+    const dt =
+        lastFramePerfMs > 0
+            ? Math.min(MAX_FRAME_DELTA_MS, Math.max(0, nowPerfMs - lastFramePerfMs))
+            : 16.67;
+    lastFramePerfMs = nowPerfMs;
+
+    const interval = Math.max(250, props.sampleIntervalMs);
+    let speed = 1;
+    if (props.paused) {
+        // 暂停时柔和滑完最后一段缓冲，让停止位置与最新采样完全对齐
+        speed = 3.2;
+    } else if (lag > interval * 1.15) {
+        speed = 1 + Math.min(0.9, (lag - interval) / interval);
+    } else if (lag < interval * 0.25) {
+        speed = Math.max(0.32, lag / (interval * 0.25));
+    }
+
+    displayEndMs = Math.min(latestTs, displayEndMs + dt * speed);
+    applyXScale();
+
+    if (latestTs - displayEndMs > 0.5) {
+        rafId = requestAnimationFrame(stepScrollFrame);
+    } else {
+        displayEndMs = latestTs;
+        applyXScale();
+        lastFramePerfMs = 0;
+    }
+};
+
+const scheduleAnimationIfNeeded = (): void => {
+    if (!canAnimate()) {
+        stopAnimationLoop();
+        return;
+    }
+    const latestTs = normalizedPoints[normalizedPoints.length - 1].timestampMs;
+    if (latestTs - displayEndMs <= 0.5) {
+        stopAnimationLoop();
+        return;
+    }
+    if (rafId === null) {
+        lastFramePerfMs = 0;
+        rafId = requestAnimationFrame(stepScrollFrame);
+    }
+};
+
+const rebuildNormalizedData = (points: SparklinePoint[]): void => {
+    const maxVal = effectiveMax.value;
+    const nextPoints: SparklinePoint[] = [];
+    const nextXs: number[] = [];
+    const nextYs: number[] = [];
+
+    let lastTsMs = -Infinity;
+    for (let i = 0; i < points.length; i += 1) {
+        const pt = points[i];
+        const safeTsMs = pt.timestampMs > lastTsMs ? pt.timestampMs : lastTsMs + 1;
+        lastTsMs = safeTsMs;
+        const clampedVal = Math.max(0, Math.min(maxVal, pt.value));
+        nextPoints.push({ timestampMs: safeTsMs, value: clampedVal });
+        nextXs.push(safeTsMs / 1000);
+        nextYs.push(clampedVal);
+    }
+
+    normalizedPoints = nextPoints;
+    dataTimestampsSec = nextXs;
+    dataValues = nextYs;
+};
+
+const syncChartData = (points: SparklinePoint[]): void => {
+    rebuildNormalizedData(points);
+
+    if (!chart || !props.isVisible) {
+        return;
+    }
+
+    if (normalizedPoints.length === 0) {
+        stopAnimationLoop();
+        displayEndMs = 0;
+        hoveredInfo.value = null;
+        tickWindowEndSec.value = 0;
+        chart.setData([[], []], false);
+        chart.redraw(false);
+        return;
+    }
+
+    const latestTs = normalizedPoints[normalizedPoints.length - 1].timestampMs;
+    const prevTs =
+        normalizedPoints.length >= 2
+            ? normalizedPoints[normalizedPoints.length - 2].timestampMs
+            : latestTs;
+
+    if (normalizedPoints.length === 1 || prefersReducedMotion) {
+        displayEndMs = latestTs;
+    } else if (displayEndMs <= 0 || displayEndMs > latestTs) {
+        // 首次有 2 个点或切换主机后重置，从倒数第二个点开始平滑滑向最新点
+        displayEndMs = prevTs;
+    } else if (latestTs - displayEndMs > Math.max(props.sampleIntervalMs * 2.5, 4000)) {
+        // 后台休眠或恢复采集后跳过过大延迟，仅保留 1 个采样周期的平滑缓冲
+        displayEndMs = Math.max(prevTs, latestTs - props.sampleIntervalMs);
+    }
+
+    chart.batch(() => {
+        chart?.setData([dataTimestampsSec, dataValues], false);
+        chart?.setScale('y', { min: 0, max: effectiveMax.value });
+        applyXScale();
+    });
+
+    scheduleAnimationIfNeeded();
+};
+
+const drawReferenceLines = (u: uPlot): void => {
+    const { ctx, bbox } = u;
+    if (bbox.width <= 0 || bbox.height <= 0) {
+        return;
+    }
+
+    const dpr = uPlot.pxRatio;
+    const ys = [
+        bbox.top,
+        bbox.top + bbox.height * 0.5,
+        bbox.top + bbox.height,
+    ];
+
+    ctx.save();
+    ctx.strokeStyle = palette.grid;
+    ctx.lineWidth = Math.max(1, Math.round(dpr));
+    ctx.setLineDash([2 * dpr, 3 * dpr]);
+
+    for (let i = 0; i < ys.length; i += 1) {
+        const snappedY = Math.round(ys[i]) + 0.5;
+        ctx.beginPath();
+        ctx.moveTo(bbox.left, snappedY);
+        ctx.lineTo(bbox.left + bbox.width, snappedY);
+        ctx.stroke();
+    }
+
+    ctx.restore();
+};
+
+const drawLiveEndpoint = (u: uPlot): void => {
+    if (hoveredInfo.value !== null || dataTimestampsSec.length === 0 || displayEndMs <= 0) {
+        return;
+    }
+
+    const { ctx, bbox } = u;
+    if (bbox.width <= 0 || bbox.height <= 0) {
+        return;
+    }
+
+    const targetXSec = Math.min(displayEndMs / 1000, dataTimestampsSec[dataTimestampsSec.length - 1]);
+    const interpVal = interpolateMonotoneValue(dataTimestampsSec, dataValues, targetXSec);
+    if (interpVal === null) {
+        return;
+    }
+
+    const cx = u.valToPos(targetXSec, 'x', true);
+    const cy = u.valToPos(interpVal, 'y', true);
+    if (!Number.isFinite(cx) || !Number.isFinite(cy)) {
+        return;
+    }
+
+    const dpr = uPlot.pxRatio;
+    const color = getActiveStrokeColor();
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(cx, cy, 4.6 * dpr, 0, Math.PI * 2);
+    ctx.fillStyle = withAlpha(color, 0.22);
+    ctx.fill();
+
+    ctx.beginPath();
+    ctx.arc(cx, cy, 2.5 * dpr, 0, Math.PI * 2);
+    ctx.fillStyle = color;
+    ctx.fill();
+    ctx.restore();
+};
+
+const buildChartOptions = (width: number, height: number): uPlot.Options => {
+    const baseSpline = uPlot.paths.spline ? uPlot.paths.spline() : undefined;
+    const splineBuilder: uPlot.Series.PathBuilder | undefined = baseSpline
+        ? (u: uPlot, seriesIdx: number, idx0: number, idx1: number) => {
+              if (idx1 - idx0 < 1) {
+                  return null;
+              }
+              return baseSpline(u, seriesIdx, idx0, idx1);
+          }
+        : undefined;
+
+    return {
+        width,
+        height,
+        pxAlign: 0,
+        padding: [PAD_TOP, PAD_RIGHT, PAD_BOTTOM, PAD_LEFT],
+        legend: {
+            show: false,
+        },
+        select: {
+            show: false,
+            left: 0,
+            top: 0,
+            width: 0,
+            height: 0,
+        },
+        scales: {
+            x: {
+                time: false,
+                auto: false,
+            },
+            y: {
+                auto: false,
+                range: () => [0, effectiveMax.value],
+            },
+        },
+        axes: [
+            { show: false },
+            { show: false },
+        ],
+        cursor: {
+            show: true,
+            x: true,
+            y: false,
+            drag: {
+                x: false,
+                y: false,
+                setScale: false,
+            },
+            dataIdx: (u: uPlot, _seriesIdx: number, closestIdx: number, xValue: number) => {
+                if (
+                    normalizedPoints.length === 0 ||
+                    displayEndMs <= 0 ||
+                    closestIdx == null
+                ) {
+                    return null;
+                }
+                const minVisibleMs = displayEndMs - windowDurationMs.value;
+                const maxVisibleMs = displayEndMs + 1;
+
+                let idx = Math.max(0, Math.min(normalizedPoints.length - 1, closestIdx));
+                while (idx >= 0 && normalizedPoints[idx].timestampMs > maxVisibleMs) {
+                    idx -= 1;
+                }
+                while (idx < normalizedPoints.length && normalizedPoints[idx].timestampMs < minVisibleMs) {
+                    idx += 1;
+                }
+                if (
+                    idx < 0 ||
+                    idx >= normalizedPoints.length ||
+                    normalizedPoints[idx].timestampMs > maxVisibleMs
+                ) {
+                    return null;
+                }
+
+                const mouseX = u.valToPos(xValue, 'x', false);
+                const ptX = u.valToPos(dataTimestampsSec[idx], 'x', false);
+                if (Math.abs(ptX - mouseX) > HOVER_SNAP_MAX_PX) {
+                    return null;
+                }
+                return idx;
+            },
+            points: {
+                show: true,
+                size: 7,
+                width: 1.5,
+                stroke: () => palette.cardBg,
+                fill: () => getActiveStrokeColor(),
+            },
+        },
+        series: [
+            {},
+            {
+                scale: 'y',
+                width: LINE_WIDTH_CSS,
+                cap: 'round',
+                paths: splineBuilder,
+                points: { show: false },
+                stroke: () => getActiveStrokeColor(),
+                fill: (u: uPlot) => {
+                    const color = getActiveStrokeColor();
+                    const top = u.bbox.top;
+                    const bottom = u.bbox.top + Math.max(1, u.bbox.height);
+                    const grad = u.ctx.createLinearGradient(0, top, 0, bottom);
+                    grad.addColorStop(0, withAlpha(color, 0.28));
+                    grad.addColorStop(1, withAlpha(color, 0.01));
+                    return grad;
+                },
+            },
+        ],
+        hooks: {
+            drawAxes: [drawReferenceLines],
+            draw: [drawLiveEndpoint],
+            setCursor: [
+                (u: uPlot) => {
+                    const idx = u.cursor.idxs?.[1] ?? null;
+                    const hadHover = hoveredInfo.value !== null;
+                    if (
+                        !isHovering ||
+                        idx === null ||
+                        idx < 0 ||
+                        idx >= normalizedPoints.length
+                    ) {
+                        if (hadHover) {
+                            hoveredInfo.value = null;
+                            u.redraw(false);
+                        }
+                        return;
+                    }
+                    const point = normalizedPoints[idx];
+                    if (
+                        !hoveredInfo.value ||
+                        hoveredInfo.value.timestampMs !== point.timestampMs ||
+                        hoveredInfo.value.value !== point.value
+                    ) {
+                        hoveredInfo.value = {
+                            timestampMs: point.timestampMs,
+                            value: point.value,
+                        };
+                        if (!hadHover) {
+                            u.redraw(false);
+                        }
+                    }
+                },
+            ],
+        },
+    };
+};
+
+const syncPlotSize = (): void => {
+    const el = containerRef.value;
+    if (!el || !chart) {
+        return;
+    }
+    const measured = Math.floor(el.clientWidth);
+    if (measured <= 0) {
+        return;
+    }
+    const nextHeight = plotHeight.value;
+    if (measured !== plotWidth || chart.height !== nextHeight) {
+        plotWidth = measured;
+        chart.setSize({ width: measured, height: nextHeight });
+    }
+};
+
+const handleMouseEnter = (): void => {
+    isHovering = true;
+    stopAnimationLoop();
+    if (chart) {
+        // 侧边栏折叠、分屏拖拽或面板滚动后同步画布坐标，确保十字准星精准对齐鼠标
+        chart.syncRect(false);
+    }
 };
 
 const handleMouseLeave = (): void => {
-    hoverIndex.value = null;
+    isHovering = false;
+    hoveredInfo.value = null;
+    if (chart) {
+        chart.setCursor({ left: -10, top: -10 }, false);
+        chart.redraw(false);
+    }
+    scheduleAnimationIfNeeded();
 };
 
-const formatValueText = (value: number): string =>
-    `${value.toFixed(1)}${props.unit}`;
+const handleVisibilityChange = (): void => {
+    isDocumentHidden = document.hidden;
+    if (isDocumentHidden) {
+        stopAnimationLoop();
+    } else {
+        scheduleAnimationIfNeeded();
+    }
+};
+
+const handleReducedMotionChange = (event: MediaQueryListEvent): void => {
+    prefersReducedMotion = event.matches;
+    if (prefersReducedMotion) {
+        stopAnimationLoop();
+        if (normalizedPoints.length > 0) {
+            displayEndMs = normalizedPoints[normalizedPoints.length - 1].timestampMs;
+            applyXScale();
+        }
+    } else {
+        scheduleAnimationIfNeeded();
+    }
+};
+
+const formatValueText = (value: number): string => `${value.toFixed(1)}${props.unit}`;
+
+watch(
+    () => props.points,
+    (nextPoints) => {
+        syncChartData(nextPoints);
+    },
+    { flush: 'post' },
+);
+
+watch(
+    () => props.sampleIntervalMs,
+    () => {
+        if (displayEndMs > 0) {
+            applyXScale();
+            scheduleAnimationIfNeeded();
+        }
+    },
+);
+
+watch(
+    () => props.paused,
+    (isPaused) => {
+        if (!isPaused) {
+            scheduleAnimationIfNeeded();
+        } else if (normalizedPoints.length >= 2) {
+            // 暂停时继续滑完剩余半周期缓冲后自动停住
+            scheduleAnimationIfNeeded();
+        }
+    },
+);
+
+watch(
+    () => props.isVisible,
+    async (visible) => {
+        if (!visible) {
+            stopAnimationLoop();
+            return;
+        }
+        await nextTick();
+        refreshPalette();
+        syncPlotSize();
+        syncChartData(props.points);
+    },
+);
+
+watch(
+    () => [themeStore.theme.value, props.accentColor, isDanger.value] as const,
+    () => {
+        requestAnimationFrame(() => {
+            refreshPalette();
+            if (chart) {
+                chart.redraw(false);
+            }
+        });
+    },
+);
+
+watch(
+    () => props.height,
+    () => {
+        syncPlotSize();
+    },
+);
 
 onMounted(() => {
-    const el = containerRef.value;
-    if (!el) {
+    if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+        reducedMotionQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
+        prefersReducedMotion = reducedMotionQuery.matches;
+        reducedMotionQuery.addEventListener('change', handleReducedMotionChange);
+    }
+    if (typeof document !== 'undefined') {
+        document.addEventListener('visibilitychange', handleVisibilityChange);
+    }
+
+    refreshPalette();
+
+    const containerEl = containerRef.value;
+    const hostEl = plotHostRef.value;
+    if (!containerEl || !hostEl) {
         return;
     }
-    const updateWidth = (): void => {
-        const measured = Math.floor(el.clientWidth);
-        if (measured > 0) {
-            svgWidth.value = measured;
-        }
-    };
-    updateWidth();
-    resizeObserver = new ResizeObserver(updateWidth);
-    resizeObserver.observe(el);
+
+    const measuredWidth = Math.floor(containerEl.clientWidth);
+    if (measuredWidth > 0) {
+        plotWidth = measuredWidth;
+    }
+
+    chart = new uPlot(
+        buildChartOptions(plotWidth, plotHeight.value),
+        [[], []],
+        hostEl,
+    );
+
+    syncChartData(props.points);
+
+    resizeObserver = new ResizeObserver(() => {
+        syncPlotSize();
+    });
+    resizeObserver.observe(containerEl);
 });
 
 onBeforeUnmount(() => {
+    stopAnimationLoop();
     if (resizeObserver) {
         resizeObserver.disconnect();
         resizeObserver = null;
+    }
+    if (reducedMotionQuery) {
+        reducedMotionQuery.removeEventListener('change', handleReducedMotionChange);
+        reducedMotionQuery = null;
+    }
+    if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleVisibilityChange);
+    }
+    if (chart) {
+        chart.destroy();
+        chart = null;
     }
 });
 </script>
@@ -198,169 +793,116 @@ onBeforeUnmount(() => {
     <div
         ref="containerRef"
         class="sparkline"
+        :class="{ 'is-danger': isDanger }"
         :style="{ height: `${height}px` }"
-        @mousemove="handleMouseMove"
+        role="img"
+        aria-label="实时趋势折线图"
+        @mouseenter="handleMouseEnter"
         @mouseleave="handleMouseLeave"
     >
-        <div v-if="hoveredCoord" class="sparkline__readout tabular-nums mono">
-            <span class="sparkline__readout-time">{{ formatClockTime(hoveredCoord.point.timestampMs) }}</span>
+        <div v-if="hoveredInfo" class="sparkline__readout tabular-nums mono">
+            <span class="sparkline__readout-time">
+                {{ formatClockTime(hoveredInfo.timestampMs) }}
+            </span>
             <span
                 class="sparkline__readout-val"
-                :class="{ 'is-danger': hoveredCoord.point.value >= dangerThreshold }"
+                :class="{ 'is-danger': hoveredInfo.value >= dangerThreshold }"
             >
-                {{ formatValueText(hoveredCoord.point.value) }}
+                {{ formatValueText(hoveredInfo.value) }}
             </span>
         </div>
 
-        <svg
-            class="sparkline__svg"
-            :width="svgWidth"
-            :height="height"
-            :viewBox="`0 0 ${svgWidth} ${height}`"
-            role="img"
-            aria-label="实时趋势折线图"
-        >
-            <defs>
-                <linearGradient :id="gradientId" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="0%" :stop-color="activeStrokeColor" stop-opacity="0.28" />
-                    <stop offset="100%" :stop-color="activeStrokeColor" stop-opacity="0.01" />
-                </linearGradient>
-            </defs>
+        <div
+            ref="plotHostRef"
+            class="sparkline__canvas-host"
+            :style="{ height: `${plotHeight}px` }"
+        />
 
-            <!-- 水平虚线参考线（0% / 50% / 100%） -->
-            <line
-                v-for="refLine in referenceLines"
-                :key="refLine.ratio"
-                :x1="PAD_LEFT"
-                :x2="svgWidth - PAD_RIGHT"
-                :y1="refLine.y"
-                :y2="refLine.y"
-                class="sparkline__grid-line"
-            />
+        <div v-if="points.length === 0" class="sparkline__empty">
+            等待采样...
+        </div>
 
-            <template v-if="coords.length > 0">
-                <path :d="areaPath" :fill="`url(#${gradientId})`" />
-                <path
-                    :d="linePath"
-                    fill="none"
-                    :stroke="activeStrokeColor"
-                    stroke-width="1.75"
-                    stroke-linecap="round"
-                    stroke-linejoin="round"
-                />
-
-                <!-- 最新采样亮点 -->
-                <circle
-                    v-if="!hoveredCoord && coords.length > 0"
-                    :cx="coords[coords.length - 1].x"
-                    :cy="coords[coords.length - 1].y"
-                    r="2.6"
-                    :fill="activeStrokeColor"
-                />
-
-                <!-- 鼠标悬停十字准星与数据点 -->
-                <g v-if="hoveredCoord">
-                    <line
-                        :x1="hoveredCoord.x"
-                        :x2="hoveredCoord.x"
-                        :y1="PAD_TOP"
-                        :y2="baselineY"
-                        class="sparkline__crosshair"
-                    />
-                    <circle
-                        :cx="hoveredCoord.x"
-                        :cy="hoveredCoord.y"
-                        r="4.5"
-                        :fill="activeStrokeColor"
-                        fill-opacity="0.24"
-                    />
-                    <circle
-                        :cx="hoveredCoord.x"
-                        :cy="hoveredCoord.y"
-                        r="2.8"
-                        :fill="activeStrokeColor"
-                        stroke="var(--bg-card)"
-                        stroke-width="1.2"
-                    />
-                </g>
-            </template>
-
-            <text
-                v-else
-                :x="svgWidth / 2"
-                :y="PAD_TOP + plotHeight / 2 + 4"
-                text-anchor="middle"
-                class="sparkline__empty-text"
-            >
-                等待采样...
-            </text>
-
-            <!-- 底部时间刻度 -->
-            <text
-                v-if="timeTicks.start"
-                :x="PAD_LEFT"
-                :y="height - 3"
-                text-anchor="start"
-                class="sparkline__tick tabular-nums mono"
-            >
-                {{ timeTicks.start }}
-            </text>
-            <text
-                v-if="timeTicks.mid"
-                :x="svgWidth / 2"
-                :y="height - 3"
-                text-anchor="middle"
-                class="sparkline__tick tabular-nums mono"
-            >
-                {{ timeTicks.mid }}
-            </text>
-            <text
-                v-if="timeTicks.end"
-                :x="svgWidth - PAD_RIGHT"
-                :y="height - 3"
-                text-anchor="end"
-                class="sparkline__tick tabular-nums mono"
-            >
-                {{ timeTicks.end }}
-            </text>
-        </svg>
+        <div class="sparkline__ticks tabular-nums mono" aria-hidden="true">
+            <span class="sparkline__tick sparkline__tick--start">{{ timeTicks.start }}</span>
+            <span class="sparkline__tick sparkline__tick--mid">{{ timeTicks.mid }}</span>
+            <span class="sparkline__tick sparkline__tick--end">{{ timeTicks.end }}</span>
+        </div>
     </div>
 </template>
 
 <style scoped>
 .sparkline {
     position: relative;
+    display: flex;
+    flex-direction: column;
     width: 100%;
     overflow: hidden;
     cursor: crosshair;
 }
 
-.sparkline__svg {
-    display: block;
+.sparkline__canvas-host {
+    position: relative;
+    width: 100%;
+    flex: 1 1 auto;
+    min-height: 0;
+}
+
+.sparkline__canvas-host :deep(.uplot) {
+    width: 100%;
+    height: 100%;
+    font-family: var(--font-mono);
+}
+
+.sparkline__canvas-host :deep(.u-wrap) {
     width: 100%;
     height: 100%;
 }
 
-.sparkline__grid-line {
-    stroke: var(--chart-grid);
-    stroke-width: 1;
-    stroke-dasharray: 2 3;
+.sparkline__canvas-host :deep(.u-cursor-x) {
+    border-right: 1px dashed var(--chart-crosshair);
 }
 
-.sparkline__crosshair {
-    stroke: var(--chart-crosshair);
-    stroke-width: 1;
-    stroke-dasharray: 2 2;
+.sparkline__canvas-host :deep(.u-cursor-pt) {
+    box-shadow: 0 0 0 3px var(--accent-soft);
 }
 
-.sparkline__tick {
-    fill: var(--text-muted);
-    font-size: 9.5px;
+.sparkline.is-danger .sparkline__canvas-host :deep(.u-cursor-pt) {
+    box-shadow: 0 0 0 3px var(--status-danger-soft);
 }
 
-.sparkline__empty-text {
-    fill: var(--text-muted);
+.sparkline__empty {
+    position: absolute;
+    inset: 0 0 15px 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--text-muted);
     font-size: 11px;
+    pointer-events: none;
+}
+
+.sparkline__ticks {
+    display: grid;
+    grid-template-columns: 1fr auto 1fr;
+    align-items: end;
+    height: 15px;
+    padding: 0 4px;
+    color: var(--text-muted);
+    font-size: 9.5px;
+    line-height: 1;
+    user-select: none;
+}
+
+.sparkline__tick--start {
+    text-align: left;
+}
+
+.sparkline__tick--mid {
+    text-align: center;
+}
+
+.sparkline__tick--end {
+    text-align: right;
 }
 
 .sparkline__readout {
@@ -376,7 +918,7 @@ onBeforeUnmount(() => {
     border: 1px solid var(--border-subtle);
     font-size: 10.5px;
     pointer-events: none;
-    z-index: 2;
+    z-index: 3;
 }
 
 .sparkline__readout-time {

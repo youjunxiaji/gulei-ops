@@ -39,7 +39,7 @@
 
 - `MonitorPane.vue` 顶部明确标注主机连接字符串、实时/已暂停/陈旧状态徽标与最近更新时间（`HH:MM:SS`），提供暂停/恢复、手动刷新与最大化按钮。
 - 4 张卡片按「CPU 使用率 → 内存使用率 → Docker 容器 → 磁盘使用」顺序排列，所有百分比、负载、容量与容器数量均使用 `.tabular-nums` 等宽数字，高负载（默认 ≥85%）时曲线、进度条与数值自动切换为 `--status-danger`；Docker 容器按运行状态区分语义徽标并在未安装/无权限/未运行时展示降级提示。
-- `SparklineChart.vue` 保持零第三方图表依赖，提供参考虚线、时间刻度与悬停十字准星读数。
+- `SparklineChart.vue` 基于 `uplot`（Canvas 2D + `uPlot.paths.spline` 单调三次样条）封装，采用固定时间窗口与 `requestAnimationFrame` 平滑滚动，跟随 `themeStore.theme` 动态刷新 `tokens.css` 配色，提供参考虚线、时间刻度与悬停十字准星读数，并在面板隐藏、暂停、悬停或 `prefers-reduced-motion` 时自动停止动画循环。
 
 ## 五、基准文件与审查清单
 

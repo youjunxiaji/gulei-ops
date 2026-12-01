@@ -190,6 +190,7 @@ onBeforeUnmount(() => {
                     :host-info="hostInfo"
                     :is-focused="activePanelId === panel.id"
                     :is-maximized="maximizedPanelId === panel.id"
+                    :is-workspace-visible="isVisible && isPanelShown(panel.id)"
                     :reconnect-token="reconnectToken"
                     @focus="handleFocusPanel(panel.id)"
                     @toggle-maximize="handleToggleMaximize(panel.id)"

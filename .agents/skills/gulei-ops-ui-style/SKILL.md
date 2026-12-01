@@ -6,7 +6,7 @@ description: "实现、修改或审查 gulei-ops 的 Vue 桌面界面时使用�
 # gulei-ops 桌面工作台 UI 风格
 
 本 Skill 负责外观与桌面键鼠交互，业务与 IPC 行为查 `gulei-ops-ref`。
-技术栈沿用[项目规则](../../../CLAUDE.md)：Vue 3 + TypeScript + `<style scoped>` + `@lucide/vue`，统一按[桌面工作台标准](references/workbench-ui-standard.md)实现。
+技术栈沿用[项目规则](../../../AGENTS.md)：Vue 3 + TypeScript + `<style scoped>` + `@lucide/vue`，统一按[桌面工作台标准](references/workbench-ui-standard.md)实现。
 
 ## 共用选择规则
 
