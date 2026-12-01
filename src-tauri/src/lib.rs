@@ -1,3 +1,4 @@
+mod docker_detail;
 mod monitor;
 mod ssh_config;
 mod ssh_pool;
@@ -6,6 +7,7 @@ mod workspace_store;
 
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine;
+use docker_detail::DockerContainerDetail;
 use monitor::{MonitorEvent, MonitorManager};
 use serde::{Deserialize, Serialize};
 use ssh_config::SshHostConfig;
@@ -199,6 +201,22 @@ fn set_monitor_paused(
 #[tauri::command]
 fn stop_monitor(state: State<'_, AppState>, monitor_id: String) -> Result<(), String> {
     state.monitor_manager.stop(&monitor_id)
+}
+
+#[tauri::command]
+async fn inspect_docker_container(
+    state: State<'_, AppState>,
+    host_alias: String,
+    container_id: String,
+    passphrase: Option<String>,
+) -> Result<DockerContainerDetail, String> {
+    docker_detail::inspect_docker_container(
+        &state.ssh_pool,
+        &host_alias,
+        &container_id,
+        passphrase.as_deref(),
+    )
+    .await
 }
 
 #[tauri::command]
@@ -462,6 +480,7 @@ pub fn run() {
             refresh_monitor,
             set_monitor_paused,
             stop_monitor,
+            inspect_docker_container,
             clear_host_passphrase,
             register_close_guard,
             confirm_close_app,

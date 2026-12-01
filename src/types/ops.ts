@@ -92,6 +92,77 @@ export interface DockerContainerMetric {
     ports: string;
 }
 
+export interface DockerPortBinding {
+    containerPort: string;
+    hostIp: string;
+    hostPort: string;
+}
+
+export interface DockerMountInfo {
+    mountType: string;
+    source: string;
+    destination: string;
+    mode: string;
+    rw: boolean;
+}
+
+export interface DockerNetworkInfo {
+    name: string;
+    ipAddress: string;
+    gateway: string;
+    macAddress: string;
+    aliases: string[];
+}
+
+export interface DockerHealthInfo {
+    status: string;
+    failingStreak: number;
+    lastOutput: string;
+    lastExitCode: number | null;
+    lastCheckedAt: string;
+}
+
+export interface DockerContainerStats {
+    cpuPercent: number;
+    cpuPercentText: string;
+    memUsage: string;
+    memPercent: number;
+    memPercentText: string;
+    netIo: string;
+    blockIo: string;
+    pids: string;
+}
+
+export interface DockerContainerDetail {
+    id: string;
+    shortId: string;
+    name: string;
+    image: string;
+    state: DockerContainerState;
+    statusText: string;
+    running: boolean;
+    oomKilled: boolean;
+    exitCode: number;
+    pid: number;
+    restartCount: number;
+    restartPolicy: string;
+    platform: string;
+    createdAt: string;
+    startedAt: string;
+    finishedAt: string;
+    workingDir: string;
+    command: string;
+    networkMode: string;
+    composeProject: string;
+    composeService: string;
+    health: DockerHealthInfo | null;
+    ports: DockerPortBinding[];
+    mounts: DockerMountInfo[];
+    networks: DockerNetworkInfo[];
+    stats: DockerContainerStats | null;
+    fetchedAtMs: number;
+}
+
 export interface DockerOverview {
     availability: DockerAvailability;
     message: string;

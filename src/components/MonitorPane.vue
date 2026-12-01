@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { Channel } from '@tauri-apps/api/core';
+import { NEllipsis, type PopoverProps } from 'naive-ui';
 import {
     Activity,
     AlertCircle,
+    ChevronRight,
     Container,
     Cpu,
     HardDrive,
@@ -49,6 +51,7 @@ import {
     matchErrorCode,
     parseErrorPayload,
 } from '../utils/format';
+import DockerDetailDrawer from './DockerDetailDrawer.vue';
 import SparklineChart from './SparklineChart.vue';
 
 interface Props {
@@ -72,6 +75,12 @@ const emit = defineEmits<{
 const MAX_HISTORY_POINTS = 48;
 const DANGER_THRESHOLD = 85;
 const WARN_THRESHOLD = 70;
+const ELLIPSIS_TOOLTIP_OPTS: PopoverProps = {
+    contentStyle: {
+        maxWidth: '420px',
+        wordBreak: 'break-all',
+    },
+};
 
 const passphraseInputRef = ref<HTMLInputElement | null>(null);
 
@@ -85,6 +94,7 @@ const latestSnapshot = ref<MonitorSnapshot | null>(null);
 
 const cpuHistory = ref<SparklinePoint[]>([]);
 const memHistory = ref<SparklinePoint[]>([]);
+const selectedDockerContainer = ref<DockerContainerMetric | null>(null);
 
 const passphraseValue = ref<string>('');
 const passphraseError = ref<string>('');
@@ -142,6 +152,25 @@ const dockerOverview = computed<DockerOverview | null>(() => latestSnapshot.valu
 const dockerContainers = computed<DockerContainerMetric[]>(
     () => dockerOverview.value?.containers ?? [],
 );
+
+const activeDockerContainer = computed<DockerContainerMetric | null>(() => {
+    const selected = selectedDockerContainer.value;
+    if (!selected) {
+        return null;
+    }
+    const matched = dockerContainers.value.find(
+        (item) => (selected.id && item.id === selected.id) || item.name === selected.name,
+    );
+    return matched ?? selected;
+});
+
+const handleOpenDockerDetail = (container: DockerContainerMetric): void => {
+    selectedDockerContainer.value = container;
+};
+
+const handleCloseDockerDetail = (): void => {
+    selectedDockerContainer.value = null;
+};
 
 const dockerSummaryText = computed<string>(() => {
     const overview = dockerOverview.value;
@@ -434,19 +463,6 @@ const getDockerBadge = (
     }
 };
 
-const formatDockerTooltip = (container: DockerContainerMetric): string => {
-    const lines = [
-        `容器: ${container.name}`,
-        `ID: ${container.id}`,
-        `镜像: ${container.image || '-'}`,
-        `状态: ${container.status || container.state}`,
-    ];
-    if (container.ports) {
-        lines.push(`端口: ${container.ports}`);
-    }
-    return lines.join('\n');
-};
-
 watch(
     () => workspaceStore.getPassphraseVersion(props.hostAlias),
     () => {
@@ -479,6 +495,7 @@ watch(
             cpuHistory.value = [];
             memHistory.value = [];
             latestSnapshot.value = null;
+            selectedDockerContainer.value = null;
             void connect();
         } else if (nextInterval !== prevInterval) {
             void connect();
@@ -702,33 +719,49 @@ onBeforeUnmount(() => {
                     </div>
 
                     <div v-else class="docker-list">
-                        <div
+                        <button
                             v-for="container in dockerContainers"
                             :key="container.id || container.name"
+                            type="button"
                             class="docker-row"
-                            :title="formatDockerTooltip(container)"
+                            :aria-label="`查看 Docker 容器 ${container.name} 详情`"
+                            @click="handleOpenDockerDetail(container)"
                         >
                             <div class="docker-row__top">
-                                <span class="docker-row__name mono">
-                                    {{ container.name }}
-                                </span>
-                                <span
-                                    class="docker-row__badge"
-                                    :class="getDockerBadge(container).toneClass"
+                                <NEllipsis
+                                    class="docker-row__name mono"
+                                    :tooltip="ELLIPSIS_TOOLTIP_OPTS"
                                 >
-                                    {{ getDockerBadge(container).label }}
+                                    {{ container.name }}
+                                </NEllipsis>
+                                <span class="docker-row__top-right">
+                                    <span
+                                        class="docker-row__badge"
+                                        :class="getDockerBadge(container).toneClass"
+                                    >
+                                        {{ getDockerBadge(container).label }}
+                                    </span>
+                                    <ChevronRight
+                                        class="docker-row__chevron"
+                                        :size="13"
+                                        :stroke-width="2"
+                                        aria-hidden="true"
+                                    />
                                 </span>
                             </div>
 
                             <div class="docker-row__meta">
-                                <span class="docker-row__image mono">
+                                <NEllipsis
+                                    class="docker-row__image mono"
+                                    :tooltip="ELLIPSIS_TOOLTIP_OPTS"
+                                >
                                     {{ container.image || '--' }}
-                                </span>
+                                </NEllipsis>
                                 <span class="docker-row__status mono tabular-nums">
                                     {{ container.status || container.state }}
                                 </span>
                             </div>
-                        </div>
+                        </button>
                     </div>
                 </article>
 
@@ -753,10 +786,14 @@ onBeforeUnmount(() => {
                             v-for="disk in disks"
                             :key="disk.mountPoint"
                             class="disk-row"
-                            :title="`${disk.mountPoint} (${disk.filesystem})`"
                         >
                             <div class="disk-row__top">
-                                <span class="disk-row__mount mono">{{ disk.mountPoint }}</span>
+                                <NEllipsis
+                                    class="disk-row__mount mono"
+                                    :tooltip="ELLIPSIS_TOOLTIP_OPTS"
+                                >
+                                    {{ disk.mountPoint }}
+                                </NEllipsis>
                                 <span
                                     class="disk-row__pct mono tabular-nums"
                                     :class="getUsageToneClass(disk.usagePercent)"
@@ -774,7 +811,12 @@ onBeforeUnmount(() => {
                             </div>
 
                             <div class="disk-row__meta">
-                                <span class="disk-row__fs mono">{{ disk.filesystem }}</span>
+                                <NEllipsis
+                                    class="disk-row__fs mono"
+                                    :tooltip="ELLIPSIS_TOOLTIP_OPTS"
+                                >
+                                    {{ disk.filesystem }}
+                                </NEllipsis>
                                 <span class="disk-row__size mono tabular-nums">
                                     {{ formatStorageBytes(disk.usedBytes) }} /
                                     {{ formatStorageBytes(disk.totalBytes) }}
@@ -866,6 +908,14 @@ onBeforeUnmount(() => {
                 </button>
             </div>
         </div>
+
+        <DockerDetailDrawer
+            :open="Boolean(activeDockerContainer)"
+            :host-alias="hostAlias"
+            :host-endpoint="hostEndpoint"
+            :container="activeDockerContainer"
+            @close="handleCloseDockerDetail"
+        />
     </section>
 </template>
 
@@ -1258,10 +1308,24 @@ onBeforeUnmount(() => {
     display: flex;
     flex-direction: column;
     gap: 4px;
+    width: 100%;
     padding: 7px 9px;
     border-radius: var(--radius-xs);
     background-color: var(--bg-surface-muted);
     border: 1px solid var(--border-faint);
+    text-align: left;
+    cursor: pointer;
+    transition: border-color var(--transition-fast), background-color var(--transition-fast);
+}
+
+.docker-row:hover {
+    border-color: var(--accent-border);
+    background-color: var(--bg-hover);
+}
+
+.docker-row:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
 }
 
 .docker-row__top {
@@ -1269,6 +1333,25 @@ onBeforeUnmount(() => {
     align-items: center;
     justify-content: space-between;
     gap: 8px;
+}
+
+.docker-row__top-right {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    flex-shrink: 0;
+}
+
+.docker-row__chevron {
+    color: var(--text-muted);
+    opacity: 0.65;
+    transition: transform var(--transition-fast), color var(--transition-fast), opacity var(--transition-fast);
+}
+
+.docker-row:hover .docker-row__chevron {
+    color: var(--accent);
+    opacity: 1;
+    transform: translateX(1px);
 }
 
 .docker-row__name {

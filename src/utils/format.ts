@@ -62,6 +62,26 @@ export const formatClockTime = (timestampMs: number): string => {
     return `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
 };
 
+// 将 ISO 8601 时间字符串格式化为本地 YYYY-MM-DD HH:MM:SS
+export const formatIsoDateTime = (raw: string): string => {
+    const trimmed = raw.trim();
+    if (!trimmed) {
+        return '--';
+    }
+    const parsed = new Date(trimmed);
+    if (Number.isNaN(parsed.getTime())) {
+        return trimmed;
+    }
+    const pad = (value: number): string => String(value).padStart(2, '0');
+    const year = parsed.getFullYear();
+    const month = pad(parsed.getMonth() + 1);
+    const day = pad(parsed.getDate());
+    const hours = pad(parsed.getHours());
+    const minutes = pad(parsed.getMinutes());
+    const seconds = pad(parsed.getSeconds());
+    return `${year}-${month}-${day} ${hours}:${minutes}:${seconds}`;
+};
+
 // 将最近使用时间格式化为中文相对时间
 export const formatRelativeTime = (timestampMs: number): string => {
     if (!Number.isFinite(timestampMs) || timestampMs <= 0) {

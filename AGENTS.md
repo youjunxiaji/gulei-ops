@@ -2,7 +2,7 @@
 
 ## Project Overview
 
-`gulei-ops` 是面向 macOS 的轻量级运维工作区桌面客户端，采用 Tauri 2（Rust）后端与 Vue 3 + TypeScript + xterm.js + uPlot 前端。
+`gulei-ops` 是面向 macOS 的轻量级运维工作区桌面客户端，采用 Tauri 2（Rust）后端与 Vue 3 + TypeScript + Naive UI（按需引入）+ xterm.js + uPlot 前端。
 
 - `src/`：Vue 3 前端界面、状态存储、样式令牌与 Tauri IPC 调用层。
 - `src-tauri/`：Rust 后端，承载 SSH 配置解析、工作区持久化、SSH 连接复用池、PTY 流转发与实时状态采集。
@@ -73,8 +73,8 @@ npm run tauri build
 
 ## Frontend Conventions (Vue 3 / TypeScript)
 
-- 不引入重型 UI 组件库；样式使用 `<style scoped>` 与 `src/styles/tokens.css` 语义变量，图标统一来自 `@lucide/vue`（不用 Emoji 当图标），实时折线图基于轻量级 `uplot` 封装在 `SparklineChart.vue`。
-- 前端外观默认跟随系统（浅色 / 暗色自动切换，不提供手动切换入口），CSS 通过 `src/styles/tokens.css` 的 `@media (prefers-color-scheme: light)` 适配，终端与图表配色通过 `src/stores/themeStore.ts` 同步更新。
+- 通用浮层、详情表、标签与超长文本悬浮提示（`NDrawer`、`NDescriptions`、`NTag`、`NEllipsis`、`NTooltip`、`NProgress` 等）按需引入 `naive-ui`，通过 `App.vue` 顶层 `NConfigProvider` 对接 `themeStore` 浅/暗色覆写；核心定制区（macOS 顶栏、分屏、`xterm.js` 终端、`uplot` 实时折线图）保持轻量原生实现。样式使用 `<style scoped>` 与 `src/styles/tokens.css` 语义变量，图标统一来自 `@lucide/vue`（不用 Emoji 当图标）。
+- 前端外观默认跟随系统（浅色 / 暗色自动切换，不提供手动切换入口），CSS 通过 `src/styles/tokens.css` 的 `@media (prefers-color-scheme: light)` 适配，终端、图表与 Naive UI 主题通过 `src/stores/themeStore.ts` 同步更新。
 - 跨模块数据结构与 IPC 枚举集中维护在 `src/types/ops.ts`，前端专用枚举维护在 `src/types/ui.ts`；凡已定义枚举的值一律用枚举类型，不写裸字符串或魔法数字。
 - 函数统一使用 `const` 箭头函数定义，不使用 `function` 声明或表达式；全部源码与配置文件统一 4 空格缩进。
 - 已打开的工作区标签与分屏单面板最大化均通过 `v-show` 保活，切换标签或放大单面板时不销毁正在运行的终端和监控会话。

@@ -921,7 +921,7 @@ fn parse_docker(section: &str) -> DockerOverview {
     }
 }
 
-fn parse_docker_state(state_raw: &str, status_raw: &str) -> DockerContainerState {
+pub(crate) fn parse_docker_state(state_raw: &str, status_raw: &str) -> DockerContainerState {
     match state_raw.trim().to_ascii_lowercase().as_str() {
         "running" => DockerContainerState::Running,
         "restarting" => DockerContainerState::Restarting,

@@ -2,9 +2,9 @@
 
 ## 关键文件路径
 
-- 实时监控采集与解析：`src-tauri/src/monitor.rs`
+- 实时监控采集与解析：`src-tauri/src/monitor.rs`、`src-tauri/src/docker_detail.rs`
 - 工作区配置存储：`src-tauri/src/workspace_store.rs`
-- 前端监控与图表组件：`src/components/MonitorPane.vue`、`src/components/SparklineChart.vue`
+- 前端监控与图表组件：`src/components/MonitorPane.vue`、`src/components/SparklineChart.vue`、`src/components/DockerDetailDrawer.vue`
 
 ## 免 Agent 实时状态采集
 
@@ -18,6 +18,7 @@
 - `MonitorSnapshot` 对 `load1m`、`load5m`、`load15m` 显式标注 `#[serde(rename = "...")]`，避免 serde 对下划线加数字的默认转换与前端类型不一致。
 - 通过命令通道支持 `refresh_monitor`（立即采样）、`set_monitor_paused`（暂停/恢复）与 `stop_monitor`（立即中止 Tokio 任务并释放 SSH 连接引用）。
 - 仅在前端保留最近 48 个点（可视窗口固定 44 个采样间隔，默认 2s 间隔约 88s 窗口，其余点数用于左右边缘平滑滚动缓冲）的滚动内存序列，不写任何历史时序数据库。
+- Docker 容器详情采用按需只读采集（`inspect_docker_container`）：校验容器标识并经单引号安全转义后，在复用 SSH 连接上单次往返执行 `docker inspect`（运行中容器追加 `docker stats --no-stream`），解析基础配置、健康检查、端口映射、数据卷挂载、网络与实时资源占用，不拖慢定时轮询。
 
 ## `workspaces.json` 持久化
 

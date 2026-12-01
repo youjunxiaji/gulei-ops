@@ -9,7 +9,7 @@
 - 前端状态与密码广播：`src/stores/workspaceStore.ts`
 - 后端入口与命令注册：`src-tauri/src/lib.rs`、`src-tauri/src/main.rs`
 
-## 18 个 IPC 命令总览
+## 19 个 IPC 命令总览
 
 Tauri v2 自动把 Rust `snake_case` 参数名映射为前端 `camelCase`。
 
@@ -30,6 +30,7 @@ Tauri v2 自动把 Rust `snake_case` 参数名映射为前端 `camelCase`。
 | 实时监控 | `refresh_monitor` | 立即触发一次即时采样 |
 | 实时监控 | `set_monitor_paused` | 暂停或恢复监控定时采样 |
 | 实时监控 | `stop_monitor` | 停止采样任务并释放一次 SSH 连接引用 |
+| 实时监控 | `inspect_docker_container` | 复用 SSH 连接按需只读采集单个 Docker 容器配置详情与实时资源占用 |
 | 认证缓存 | `clear_host_passphrase` | 清除后端内存中指定主机的私钥密码缓存 |
 | 窗口守卫 | `register_close_guard` | 注册窗口关闭与退出应用的二次确认 `CloseRequestEvent` Channel |
 | 窗口守卫 | `confirm_close_app` | 用户确认后清理全部远程会话并关闭主窗口或退出应用 |

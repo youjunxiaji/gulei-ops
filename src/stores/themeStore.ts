@@ -1,6 +1,7 @@
 import { computed, ref } from 'vue';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import type { ITheme } from '@xterm/xterm';
+import { darkTheme, type GlobalTheme, type GlobalThemeOverrides } from 'naive-ui';
 import { AppTheme } from '../types/ui';
 
 const DARK_MEDIA_QUERY = '(prefers-color-scheme: dark)';
@@ -123,7 +124,134 @@ const init = (): void => {
     }
 };
 
+const FONT_SANS = "-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC', sans-serif";
+const FONT_MONO =
+    "'GuleiNerdMono', 'Hack Nerd Font Mono', 'JetBrains Mono', 'SF Mono', Menlo, 'PingFang SC', monospace";
+
+const NAIVE_THEME_OVERRIDES: Record<AppTheme, GlobalThemeOverrides> = {
+    [AppTheme.Dark]: {
+        common: {
+            primaryColor: '#F59E0B',
+            primaryColorHover: '#FBBF24',
+            primaryColorPressed: '#D97706',
+            primaryColorSuppl: '#F59E0B',
+            infoColor: '#38BDF8',
+            infoColorHover: '#7DD3FC',
+            successColor: '#22C55E',
+            successColorHover: '#4ADE80',
+            warningColor: '#F59E0B',
+            warningColorHover: '#FBBF24',
+            errorColor: '#EF4444',
+            errorColorHover: '#F87171',
+            bodyColor: '#0B0F17',
+            cardColor: '#182030',
+            modalColor: '#141A26',
+            popoverColor: '#1E283B',
+            tableColor: '#182030',
+            inputColor: '#0B0F17',
+            textColorBase: '#F1F5F9',
+            textColor1: '#F1F5F9',
+            textColor2: '#CBD5E1',
+            textColor3: '#64748B',
+            borderColor: 'rgba(148, 163, 184, 0.16)',
+            dividerColor: 'rgba(148, 163, 184, 0.14)',
+            borderRadius: '6px',
+            borderRadiusSmall: '4px',
+            fontFamily: FONT_SANS,
+            fontFamilyMono: FONT_MONO,
+            fontSize: '13px',
+            fontSizeSmall: '12px',
+            fontSizeMini: '11px',
+        },
+        Drawer: {
+            color: '#141A26',
+            headerBorderBottom: '1px solid rgba(148, 163, 184, 0.14)',
+            headerPadding: '12px 16px',
+            bodyPadding: '12px 14px 18px',
+        },
+        Tooltip: {
+            color: '#1E283B',
+            textColor: '#F1F5F9',
+            padding: '5px 9px',
+            borderRadius: '6px',
+        },
+        Descriptions: {
+            thColor: 'rgba(11, 15, 23, 0.52)',
+            tdColor: '#182030',
+            borderColor: 'rgba(148, 163, 184, 0.12)',
+            thTextColor: '#94A3B8',
+            tdTextColor: '#F1F5F9',
+            fontSizeSmall: '11.5px',
+            tdPaddingSmall: '6px 10px',
+            thPaddingSmall: '6px 10px',
+        },
+    },
+    [AppTheme.Light]: {
+        common: {
+            primaryColor: '#D97706',
+            primaryColorHover: '#B45309',
+            primaryColorPressed: '#92400E',
+            primaryColorSuppl: '#D97706',
+            infoColor: '#0284C7',
+            infoColorHover: '#0369A1',
+            successColor: '#16A34A',
+            successColorHover: '#15803D',
+            warningColor: '#D97706',
+            warningColorHover: '#B45309',
+            errorColor: '#DC2626',
+            errorColorHover: '#B91C1C',
+            bodyColor: '#E9EEF5',
+            cardColor: '#FFFFFF',
+            modalColor: '#F8FAFC',
+            popoverColor: '#FFFFFF',
+            tableColor: '#FFFFFF',
+            inputColor: '#FFFFFF',
+            textColorBase: '#0F172A',
+            textColor1: '#0F172A',
+            textColor2: '#475569',
+            textColor3: '#64748B',
+            borderColor: 'rgba(15, 23, 42, 0.12)',
+            dividerColor: 'rgba(15, 23, 42, 0.1)',
+            borderRadius: '6px',
+            borderRadiusSmall: '4px',
+            fontFamily: FONT_SANS,
+            fontFamilyMono: FONT_MONO,
+            fontSize: '13px',
+            fontSizeSmall: '12px',
+            fontSizeMini: '11px',
+        },
+        Drawer: {
+            color: '#F8FAFC',
+            headerBorderBottom: '1px solid rgba(15, 23, 42, 0.1)',
+            headerPadding: '12px 16px',
+            bodyPadding: '12px 14px 18px',
+        },
+        Tooltip: {
+            color: '#0F172A',
+            textColor: '#F8FAFC',
+            padding: '5px 9px',
+            borderRadius: '6px',
+        },
+        Descriptions: {
+            thColor: '#F1F5F9',
+            tdColor: '#FFFFFF',
+            borderColor: 'rgba(15, 23, 42, 0.08)',
+            thTextColor: '#64748B',
+            tdTextColor: '#0F172A',
+            fontSizeSmall: '11.5px',
+            tdPaddingSmall: '6px 10px',
+            thPaddingSmall: '6px 10px',
+        },
+    },
+};
+
 export const getTerminalTheme = (theme: AppTheme): ITheme => TERMINAL_THEMES[theme];
+
+export const getNaiveTheme = (theme: AppTheme): GlobalTheme | null =>
+    theme === AppTheme.Dark ? darkTheme : null;
+
+export const getNaiveThemeOverrides = (theme: AppTheme): GlobalThemeOverrides =>
+    NAIVE_THEME_OVERRIDES[theme];
 
 export const themeStore = {
     theme: computed<AppTheme>(() => currentTheme.value),

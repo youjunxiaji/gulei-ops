@@ -1,7 +1,7 @@
 # 运维工作台界面标准
 
 `gulei-ops` 面向 macOS 桌面键鼠高频操作，采用高密度运维终端工作台风格，默认跟随系统外观在暗色与浅色间自动切换（不提供应用内手动切换按钮）。
-视觉变量全部维护在 `src/styles/tokens.css`（`:root` 为暗色，`@media (prefers-color-scheme: light)` 为浅色），全局复位与交互辅助类在 `src/styles/global.css`，终端 `xterm.js` 浅/暗配色与系统主题监听维护在 `src/stores/themeStore.ts`。
+视觉变量全部维护在 `src/styles/tokens.css`（`:root` 为暗色，`@media (prefers-color-scheme: light)` 为浅色），全局复位与交互辅助类在 `src/styles/global.css`，终端 `xterm.js` 配色、Naive UI `GlobalThemeOverrides` 主题覆写与系统主题监听维护在 `src/stores/themeStore.ts`。
 
 ## 一、设计令牌速查
 
@@ -38,7 +38,7 @@
 ## 四、实时监控与折线图
 
 - `MonitorPane.vue` 顶部明确标注主机连接字符串、实时/已暂停/陈旧状态徽标与最近更新时间（`HH:MM:SS`），提供暂停/恢复、手动刷新与最大化按钮。
-- 4 张卡片按「CPU 使用率 → 内存使用率 → Docker 容器 → 磁盘使用」顺序排列，所有百分比、负载、容量与容器数量均使用 `.tabular-nums` 等宽数字，高负载（默认 ≥85%）时曲线、进度条与数值自动切换为 `--status-danger`；Docker 容器按运行状态区分语义徽标并在未安装/无权限/未运行时展示降级提示。
+- 4 张卡片按「CPU 使用率 → 内存使用率 → Docker 容器 → 磁盘使用」顺序排列，所有百分比、负载、容量与容器数量均使用 `.tabular-nums` 等宽数字，高负载（默认 ≥85%）时曲线、进度条与数值自动切换为 `--status-danger`；Docker 容器按运行状态区分语义徽标并在未安装/无权限/未运行时展示降级提示，点击任意容器项可打开右侧只读详情抽屉（`DockerDetailDrawer.vue`）查看实时资源占用、健康检查、基础配置、端口映射、数据卷挂载、网络信息并一键复制常用只读排查命令。
 - `SparklineChart.vue` 基于 `uplot`（Canvas 2D + `uPlot.paths.spline` 单调三次样条）封装，采用固定时间窗口与 `requestAnimationFrame` 平滑滚动，跟随 `themeStore.theme` 动态刷新 `tokens.css` 配色，提供参考虚线、时间刻度与悬停十字准星读数，并在面板隐藏、暂停、悬停或 `prefers-reduced-motion` 时自动停止动画循环。
 
 ## 五、基准文件与审查清单
@@ -46,7 +46,7 @@
 - 顶栏与侧栏基准：`src/components/TopTabBar.vue`、`src/components/Sidebar.vue`
 - 分屏与终端基准：`src/components/SplitWorkspace.vue`、`src/components/TerminalPane.vue`
 - 监控与图表基准：`src/components/MonitorPane.vue`、`src/components/SparklineChart.vue`
-- 弹窗与抽屉基准：`src/components/WorkspaceModal.vue`、`src/components/HostsDrawer.vue`
+- 弹窗与抽屉基准：`src/components/WorkspaceModal.vue`、`src/components/HostsDrawer.vue`、`src/components/DockerDetailDrawer.vue`
 
 交付界面改动前逐项复核：
 1. 无裸色值乱飘（复用 `tokens.css`），无 Emoji 充当图标；

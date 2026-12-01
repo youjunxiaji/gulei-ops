@@ -2,6 +2,7 @@ import { Channel, invoke } from '@tauri-apps/api/core';
 import {
     CloseRequestEvent,
     CloseRequestKind,
+    DockerContainerDetail,
     MonitorEvent,
     SshHostConfig,
     TerminalEvent,
@@ -23,6 +24,12 @@ export interface StartMonitorParams {
     intervalMs: number;
     passphrase?: string | null;
     onEvent: Channel<MonitorEvent>;
+}
+
+export interface InspectDockerContainerParams {
+    hostAlias: string;
+    containerId: string;
+    passphrase?: string | null;
 }
 
 // 获取解析自 ~/.ssh/config 的主机列表
@@ -99,6 +106,16 @@ export const setMonitorPaused = (monitorId: string, paused: boolean): Promise<vo
 // 停止并销毁指定状态监控会话
 export const stopMonitor = (monitorId: string): Promise<void> =>
     invoke<void>('stop_monitor', { monitorId });
+
+// 按需只读采集单个 Docker 容器配置详情与实时资源占用
+export const inspectDockerContainer = (
+    params: InspectDockerContainerParams,
+): Promise<DockerContainerDetail> =>
+    invoke<DockerContainerDetail>('inspect_docker_container', {
+        hostAlias: params.hostAlias,
+        containerId: params.containerId,
+        passphrase: params.passphrase ?? null,
+    });
 
 // 清除后端缓存的指定主机私钥密码
 export const clearHostPassphrase = (hostAlias: string): Promise<void> =>

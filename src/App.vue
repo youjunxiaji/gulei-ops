@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { Channel } from '@tauri-apps/api/core';
+import { dateZhCN, NConfigProvider, zhCN } from 'naive-ui';
 import {
     AlertCircle,
     CheckCircle2,
@@ -19,10 +20,13 @@ import SplitWorkspace from './components/SplitWorkspace.vue';
 import TopTabBar from './components/TopTabBar.vue';
 import WorkspaceModal from './components/WorkspaceModal.vue';
 import { registerCloseGuard } from './services/tauriApi';
-import { themeStore } from './stores/themeStore';
+import { getNaiveTheme, getNaiveThemeOverrides, themeStore } from './stores/themeStore';
 import { workspaceStore } from './stores/workspaceStore';
 import { CloseRequestEvent, CloseRequestKind } from './types/ops';
 import { ToastTone } from './types/ui';
+
+const naiveTheme = computed(() => getNaiveTheme(themeStore.theme.value));
+const naiveThemeOverrides = computed(() => getNaiveThemeOverrides(themeStore.theme.value));
 
 const closeTabConfirmBtnRef = ref<HTMLButtonElement | null>(null);
 const closeAppConfirmBtnRef = ref<HTMLButtonElement | null>(null);
@@ -165,7 +169,14 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-    <div class="ops-shell">
+    <NConfigProvider
+        abstract
+        :theme="naiveTheme"
+        :theme-overrides="naiveThemeOverrides"
+        :locale="zhCN"
+        :date-locale="dateZhCN"
+    >
+        <div class="ops-shell">
         <TopTabBar />
 
         <div v-if="errorBanner" class="global-error" role="alert">
@@ -457,7 +468,8 @@ onBeforeUnmount(() => {
                 </div>
             </div>
         </Teleport>
-    </div>
+        </div>
+    </NConfigProvider>
 </template>
 
 <style scoped>
