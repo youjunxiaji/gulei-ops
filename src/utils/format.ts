@@ -52,6 +52,23 @@ export const formatStorageBytes = (bytes: number): string => {
     return `${Math.round(bytes)} B`;
 };
 
+// 将字节每秒速率格式化为易读的网速字符串（B/s、KB/s、MB/s、GB/s）
+export const formatBytesPerSec = (bytesPerSec: number): string => {
+    if (!Number.isFinite(bytesPerSec) || bytesPerSec <= 0) {
+        return '0 B/s';
+    }
+    if (bytesPerSec >= BYTES_PER_GIB) {
+        return `${(bytesPerSec / BYTES_PER_GIB).toFixed(2)} GB/s`;
+    }
+    if (bytesPerSec >= BYTES_PER_MIB) {
+        return `${(bytesPerSec / BYTES_PER_MIB).toFixed(1)} MB/s`;
+    }
+    if (bytesPerSec >= BYTES_PER_KIB) {
+        return `${(bytesPerSec / BYTES_PER_KIB).toFixed(1)} KB/s`;
+    }
+    return `${Math.round(bytesPerSec)} B/s`;
+};
+
 // 将时间戳格式化为 HH:MM:SS
 export const formatClockTime = (timestampMs: number): string => {
     if (!Number.isFinite(timestampMs) || timestampMs <= 0) {

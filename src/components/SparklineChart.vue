@@ -8,10 +8,17 @@ import { formatClockTime } from '../utils/format';
 
 interface Props {
     points: SparklinePoint[];
+    secondaryPoints?: SparklinePoint[];
     maxValue?: number;
+    autoScale?: boolean;
+    minScaleMax?: number;
     unit?: string;
     accentColor?: string;
-    dangerThreshold?: number;
+    secondaryAccentColor?: string;
+    primaryLabel?: string;
+    secondaryLabel?: string;
+    dangerThreshold?: number | null;
+    valueFormatter?: (value: number) => string;
     height?: number;
     sampleIntervalMs?: number;
     paused?: boolean;
@@ -19,10 +26,17 @@ interface Props {
 }
 
 const props = withDefaults(defineProps<Props>(), {
+    secondaryPoints: undefined,
     maxValue: 100,
+    autoScale: false,
+    minScaleMax: 1024,
     unit: '%',
     accentColor: 'var(--accent)',
+    secondaryAccentColor: 'var(--status-info)',
+    primaryLabel: '',
+    secondaryLabel: '',
     dangerThreshold: 85,
+    valueFormatter: undefined,
     height: 76,
     sampleIntervalMs: MonitorRefreshOption.Standard,
     paused: false,
@@ -31,6 +45,7 @@ const props = withDefaults(defineProps<Props>(), {
 
 interface ChartPalette {
     accent: string;
+    secondaryAccent: string;
     danger: string;
     grid: string;
     cardBg: string;
@@ -39,6 +54,7 @@ interface ChartPalette {
 interface HoveredInfo {
     timestampMs: number;
     value: number;
+    secondaryValue: number | null;
 }
 
 // 可视时间窗按固定采样间隔数锁定，避免初始阶段曲线横向挤压变形
@@ -51,7 +67,9 @@ const PAD_BOTTOM = 4;
 const PAD_LEFT = 4;
 const MAX_FRAME_DELTA_MS = 50;
 const LINE_WIDTH_CSS = 1.75;
+const SECONDARY_LINE_WIDTH_CSS = 1.6;
 const HOVER_SNAP_MAX_PX = 36;
+const AUTO_SCALE_HEADROOM = 1.15;
 
 const containerRef = ref<HTMLElement | null>(null);
 const plotHostRef = ref<HTMLElement | null>(null);
@@ -71,14 +89,18 @@ let plotWidth = 280;
 let displayEndMs = 0;
 let dataTimestampsSec: number[] = [];
 let dataValues: number[] = [];
+let secondaryValues: number[] = [];
 let normalizedPoints: SparklinePoint[] = [];
 
 const palette: ChartPalette = {
     accent: '#F59E0B',
+    secondaryAccent: '#38BDF8',
     danger: '#EF4444',
     grid: 'rgba(148, 163, 184, 0.14)',
     cardBg: '#182030',
 };
+
+const hasSecondary = computed<boolean>(() => props.secondaryPoints !== undefined);
 
 const plotHeight = computed<number>(() => Math.max(36, props.height - TICK_ROW_HEIGHT));
 
@@ -87,7 +109,19 @@ const windowDurationMs = computed<number>(() =>
 );
 
 const effectiveMax = computed<number>(() => {
-    const peak = props.points.reduce((max, pt) => (pt.value > max ? pt.value : max), 0);
+    let peak = props.points.reduce((max, pt) => (pt.value > max ? pt.value : max), 0);
+    if (props.secondaryPoints) {
+        const secondaryPeak = props.secondaryPoints.reduce(
+            (max, pt) => (pt.value > max ? pt.value : max),
+            0,
+        );
+        if (secondaryPeak > peak) {
+            peak = secondaryPeak;
+        }
+    }
+    if (props.autoScale) {
+        return Math.max(props.minScaleMax, peak * AUTO_SCALE_HEADROOM, 1);
+    }
     return Math.max(props.maxValue, peak, 1);
 });
 
@@ -96,7 +130,10 @@ const latestPoint = computed<SparklinePoint | null>(() =>
 );
 
 const isDanger = computed<boolean>(
-    () => latestPoint.value !== null && latestPoint.value.value >= props.dangerThreshold,
+    () =>
+        props.dangerThreshold !== null &&
+        latestPoint.value !== null &&
+        latestPoint.value.value >= props.dangerThreshold,
 );
 
 const timeTicks = computed<{ start: string; mid: string; end: string }>(() => {
@@ -164,6 +201,7 @@ const refreshPalette = (): void => {
     }
     const styles = getComputedStyle(document.documentElement);
     palette.accent = resolveCssColor(props.accentColor, styles, '#F59E0B');
+    palette.secondaryAccent = resolveCssColor(props.secondaryAccentColor, styles, '#38BDF8');
     palette.danger = resolveCssColor('var(--status-danger)', styles, '#EF4444');
     palette.grid = resolveCssColor('var(--chart-grid)', styles, 'rgba(148, 163, 184, 0.14)');
     palette.cardBg = resolveCssColor('var(--bg-card)', styles, '#182030');
@@ -330,11 +368,15 @@ const scheduleAnimationIfNeeded = (): void => {
     }
 };
 
-const rebuildNormalizedData = (points: SparklinePoint[]): void => {
+const rebuildNormalizedData = (
+    points: SparklinePoint[],
+    secondary?: SparklinePoint[],
+): void => {
     const maxVal = effectiveMax.value;
     const nextPoints: SparklinePoint[] = [];
     const nextXs: number[] = [];
     const nextYs: number[] = [];
+    const nextSecondaryYs: number[] = [];
 
     let lastTsMs = -Infinity;
     for (let i = 0; i < points.length; i += 1) {
@@ -345,15 +387,30 @@ const rebuildNormalizedData = (points: SparklinePoint[]): void => {
         nextPoints.push({ timestampMs: safeTsMs, value: clampedVal });
         nextXs.push(safeTsMs / 1000);
         nextYs.push(clampedVal);
+
+        if (secondary !== undefined) {
+            const rawSec = secondary[i]?.value ?? 0;
+            const clampedSec = Math.max(0, Math.min(maxVal, Number.isFinite(rawSec) ? rawSec : 0));
+            nextSecondaryYs.push(clampedSec);
+        }
     }
 
     normalizedPoints = nextPoints;
     dataTimestampsSec = nextXs;
     dataValues = nextYs;
+    secondaryValues = nextSecondaryYs;
 };
 
-const syncChartData = (points: SparklinePoint[]): void => {
-    rebuildNormalizedData(points);
+const buildAlignedData = (): uPlot.AlignedData =>
+    hasSecondary.value
+        ? [dataTimestampsSec, dataValues, secondaryValues]
+        : [dataTimestampsSec, dataValues];
+
+const buildEmptyData = (): uPlot.AlignedData =>
+    hasSecondary.value ? [[], [], []] : [[], []];
+
+const syncChartData = (points: SparklinePoint[], secondary?: SparklinePoint[]): void => {
+    rebuildNormalizedData(points, secondary);
 
     if (!chart || !props.isVisible) {
         return;
@@ -364,7 +421,7 @@ const syncChartData = (points: SparklinePoint[]): void => {
         displayEndMs = 0;
         hoveredInfo.value = null;
         tickWindowEndSec.value = 0;
-        chart.setData([[], []], false);
+        chart.setData(buildEmptyData(), false);
         chart.redraw(false);
         return;
     }
@@ -386,7 +443,7 @@ const syncChartData = (points: SparklinePoint[]): void => {
     }
 
     chart.batch(() => {
-        chart?.setData([dataTimestampsSec, dataValues], false);
+        chart?.setData(buildAlignedData(), false);
         chart?.setScale('y', { min: 0, max: effectiveMax.value });
         applyXScale();
     });
@@ -423,18 +480,13 @@ const drawReferenceLines = (u: uPlot): void => {
     ctx.restore();
 };
 
-const drawLiveEndpoint = (u: uPlot): void => {
-    if (hoveredInfo.value !== null || dataTimestampsSec.length === 0 || displayEndMs <= 0) {
-        return;
-    }
-
-    const { ctx, bbox } = u;
-    if (bbox.width <= 0 || bbox.height <= 0) {
-        return;
-    }
-
-    const targetXSec = Math.min(displayEndMs / 1000, dataTimestampsSec[dataTimestampsSec.length - 1]);
-    const interpVal = interpolateMonotoneValue(dataTimestampsSec, dataValues, targetXSec);
+const drawSeriesEndpointDot = (
+    u: uPlot,
+    values: number[],
+    targetXSec: number,
+    color: string,
+): void => {
+    const interpVal = interpolateMonotoneValue(dataTimestampsSec, values, targetXSec);
     if (interpVal === null) {
         return;
     }
@@ -445,8 +497,8 @@ const drawLiveEndpoint = (u: uPlot): void => {
         return;
     }
 
+    const { ctx } = u;
     const dpr = uPlot.pxRatio;
-    const color = getActiveStrokeColor();
 
     ctx.save();
     ctx.beginPath();
@@ -459,6 +511,23 @@ const drawLiveEndpoint = (u: uPlot): void => {
     ctx.fillStyle = color;
     ctx.fill();
     ctx.restore();
+};
+
+const drawLiveEndpoint = (u: uPlot): void => {
+    if (hoveredInfo.value !== null || dataTimestampsSec.length === 0 || displayEndMs <= 0) {
+        return;
+    }
+
+    const { bbox } = u;
+    if (bbox.width <= 0 || bbox.height <= 0) {
+        return;
+    }
+
+    const targetXSec = Math.min(displayEndMs / 1000, dataTimestampsSec[dataTimestampsSec.length - 1]);
+    if (hasSecondary.value && secondaryValues.length === dataTimestampsSec.length) {
+        drawSeriesEndpointDot(u, secondaryValues, targetXSec, palette.secondaryAccent);
+    }
+    drawSeriesEndpointDot(u, dataValues, targetXSec, getActiveStrokeColor());
 };
 
 const buildChartOptions = (width: number, height: number): uPlot.Options => {
@@ -548,7 +617,8 @@ const buildChartOptions = (width: number, height: number): uPlot.Options => {
                 size: 7,
                 width: 1.5,
                 stroke: () => palette.cardBg,
-                fill: () => getActiveStrokeColor(),
+                fill: (_u: uPlot, seriesIdx: number) =>
+                    seriesIdx === 2 ? palette.secondaryAccent : getActiveStrokeColor(),
             },
         },
         series: [
@@ -565,11 +635,32 @@ const buildChartOptions = (width: number, height: number): uPlot.Options => {
                     const top = u.bbox.top;
                     const bottom = u.bbox.top + Math.max(1, u.bbox.height);
                     const grad = u.ctx.createLinearGradient(0, top, 0, bottom);
-                    grad.addColorStop(0, withAlpha(color, 0.28));
+                    grad.addColorStop(0, withAlpha(color, hasSecondary.value ? 0.22 : 0.28));
                     grad.addColorStop(1, withAlpha(color, 0.01));
                     return grad;
                 },
             },
+            ...(hasSecondary.value
+                ? [
+                      {
+                          scale: 'y',
+                          width: SECONDARY_LINE_WIDTH_CSS,
+                          cap: 'round' as const,
+                          paths: splineBuilder,
+                          points: { show: false },
+                          stroke: () => palette.secondaryAccent,
+                          fill: (u: uPlot) => {
+                              const color = palette.secondaryAccent;
+                              const top = u.bbox.top;
+                              const bottom = u.bbox.top + Math.max(1, u.bbox.height);
+                              const grad = u.ctx.createLinearGradient(0, top, 0, bottom);
+                              grad.addColorStop(0, withAlpha(color, 0.12));
+                              grad.addColorStop(1, withAlpha(color, 0));
+                              return grad;
+                          },
+                      },
+                  ]
+                : []),
         ],
         hooks: {
             drawAxes: [drawReferenceLines],
@@ -591,14 +682,17 @@ const buildChartOptions = (width: number, height: number): uPlot.Options => {
                         return;
                     }
                     const point = normalizedPoints[idx];
+                    const nextSecondary = hasSecondary.value ? (secondaryValues[idx] ?? 0) : null;
                     if (
                         !hoveredInfo.value ||
                         hoveredInfo.value.timestampMs !== point.timestampMs ||
-                        hoveredInfo.value.value !== point.value
+                        hoveredInfo.value.value !== point.value ||
+                        hoveredInfo.value.secondaryValue !== nextSecondary
                     ) {
                         hoveredInfo.value = {
                             timestampMs: point.timestampMs,
                             value: point.value,
+                            secondaryValue: nextSecondary,
                         };
                         if (!hadHover) {
                             u.redraw(false);
@@ -667,12 +761,16 @@ const handleReducedMotionChange = (event: MediaQueryListEvent): void => {
     }
 };
 
-const formatValueText = (value: number): string => `${value.toFixed(1)}${props.unit}`;
+const formatValueText = (value: number): string =>
+    props.valueFormatter ? props.valueFormatter(value) : `${value.toFixed(1)}${props.unit}`;
+
+const isValueDanger = (value: number): boolean =>
+    props.dangerThreshold !== null && value >= props.dangerThreshold;
 
 watch(
-    () => props.points,
-    (nextPoints) => {
-        syncChartData(nextPoints);
+    () => [props.points, props.secondaryPoints] as const,
+    ([nextPoints, nextSecondary]) => {
+        syncChartData(nextPoints, nextSecondary);
     },
     { flush: 'post' },
 );
@@ -709,12 +807,18 @@ watch(
         await nextTick();
         refreshPalette();
         syncPlotSize();
-        syncChartData(props.points);
+        syncChartData(props.points, props.secondaryPoints);
     },
 );
 
 watch(
-    () => [themeStore.theme.value, props.accentColor, isDanger.value] as const,
+    () =>
+        [
+            themeStore.theme.value,
+            props.accentColor,
+            props.secondaryAccentColor,
+            isDanger.value,
+        ] as const,
     () => {
         requestAnimationFrame(() => {
             refreshPalette();
@@ -757,11 +861,11 @@ onMounted(() => {
 
     chart = new uPlot(
         buildChartOptions(plotWidth, plotHeight.value),
-        [[], []],
+        buildEmptyData(),
         hostEl,
     );
 
-    syncChartData(props.points);
+    syncChartData(props.points, props.secondaryPoints);
 
     resizeObserver = new ResizeObserver(() => {
         syncPlotSize();
@@ -793,8 +897,12 @@ onBeforeUnmount(() => {
     <div
         ref="containerRef"
         class="sparkline"
-        :class="{ 'is-danger': isDanger }"
-        :style="{ height: `${height}px` }"
+        :class="{ 'is-danger': isDanger, 'is-dual': hasSecondary }"
+        :style="{
+            height: `${height}px`,
+            '--sparkline-primary': accentColor,
+            '--sparkline-secondary': secondaryAccentColor,
+        }"
         role="img"
         aria-label="实时趋势折线图"
         @mouseenter="handleMouseEnter"
@@ -806,11 +914,25 @@ onBeforeUnmount(() => {
             </span>
             <span
                 class="sparkline__readout-val"
-                :class="{ 'is-danger': hoveredInfo.value >= dangerThreshold }"
+                :class="{ 'is-danger': isValueDanger(hoveredInfo.value) }"
             >
-                {{ formatValueText(hoveredInfo.value) }}
+                <template v-if="primaryLabel">{{ primaryLabel }} </template>{{ formatValueText(hoveredInfo.value) }}
+            </span>
+            <span
+                v-if="hoveredInfo.secondaryValue !== null"
+                class="sparkline__readout-val sparkline__readout-val--secondary"
+            >
+                <template v-if="secondaryLabel">{{ secondaryLabel }} </template>{{ formatValueText(hoveredInfo.secondaryValue) }}
             </span>
         </div>
+
+        <span
+            v-else-if="autoScale && points.length > 0"
+            class="sparkline__scale-max tabular-nums mono"
+            aria-hidden="true"
+        >
+            {{ formatValueText(effectiveMax) }}
+        </span>
 
         <div
             ref="plotHostRef"
@@ -866,8 +988,27 @@ onBeforeUnmount(() => {
     box-shadow: 0 0 0 3px var(--accent-soft);
 }
 
+.sparkline.is-dual .sparkline__canvas-host :deep(.u-cursor-pt) {
+    box-shadow: 0 0 0 3px var(--bg-hover-strong);
+}
+
 .sparkline.is-danger .sparkline__canvas-host :deep(.u-cursor-pt) {
     box-shadow: 0 0 0 3px var(--status-danger-soft);
+}
+
+.sparkline__scale-max {
+    position: absolute;
+    top: 2px;
+    left: 4px;
+    padding: 0 4px;
+    border-radius: var(--radius-xs);
+    background-color: var(--bg-readout);
+    color: var(--text-muted);
+    font-size: 9.5px;
+    line-height: 1.4;
+    pointer-events: none;
+    user-select: none;
+    z-index: 2;
 }
 
 .sparkline__empty {
@@ -926,8 +1067,12 @@ onBeforeUnmount(() => {
 }
 
 .sparkline__readout-val {
-    color: var(--accent);
+    color: var(--sparkline-primary, var(--accent));
     font-weight: 600;
+}
+
+.sparkline__readout-val--secondary {
+    color: var(--sparkline-secondary, var(--status-info));
 }
 
 .sparkline__readout-val.is-danger {

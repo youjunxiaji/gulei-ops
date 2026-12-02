@@ -5,6 +5,9 @@ import { NEllipsis, type PopoverProps } from 'naive-ui';
 import {
     Activity,
     AlertCircle,
+    ArrowDown,
+    ArrowUp,
+    ArrowUpDown,
     ChevronRight,
     Container,
     Cpu,
@@ -45,6 +48,7 @@ import {
     SparklinePoint,
 } from '../types/ui';
 import {
+    formatBytesPerSec,
     formatClockTime,
     formatGiBValue,
     formatStorageBytes,
@@ -94,6 +98,8 @@ const latestSnapshot = ref<MonitorSnapshot | null>(null);
 
 const cpuHistory = ref<SparklinePoint[]>([]);
 const memHistory = ref<SparklinePoint[]>([]);
+const netRxHistory = ref<SparklinePoint[]>([]);
+const netTxHistory = ref<SparklinePoint[]>([]);
 const selectedDockerContainer = ref<DockerContainerMetric | null>(null);
 
 const passphraseValue = ref<string>('');
@@ -208,6 +214,9 @@ const disks = computed<DiskMetric[]>(() => latestSnapshot.value?.disks ?? []);
 
 const cpuUsage = computed<number>(() => latestSnapshot.value?.cpuUsagePercent ?? 0);
 const memUsage = computed<number>(() => latestSnapshot.value?.memUsagePercent ?? 0);
+const netRxRate = computed<number>(() => latestSnapshot.value?.netRxBytesPerSec ?? 0);
+const netTxRate = computed<number>(() => latestSnapshot.value?.netTxBytesPerSec ?? 0);
+const netTotalRate = computed<number>(() => netRxRate.value + netTxRate.value);
 
 const getUsageToneClass = (percent: number): string => {
     if (percent >= DANGER_THRESHOLD) {
@@ -241,6 +250,14 @@ const ingestSnapshot = (snapshot: MonitorSnapshot): void => {
     memHistory.value = pushPoint(memHistory.value, {
         timestampMs: ts,
         value: snapshot.memUsagePercent,
+    });
+    netRxHistory.value = pushPoint(netRxHistory.value, {
+        timestampMs: ts,
+        value: snapshot.netRxBytesPerSec,
+    });
+    netTxHistory.value = pushPoint(netTxHistory.value, {
+        timestampMs: ts,
+        value: snapshot.netTxBytesPerSec,
     });
 };
 
@@ -494,6 +511,8 @@ watch(
         if (nextHost !== prevHost) {
             cpuHistory.value = [];
             memHistory.value = [];
+            netRxHistory.value = [];
+            netTxHistory.value = [];
             latestSnapshot.value = null;
             selectedDockerContainer.value = null;
             void connect();
@@ -595,7 +614,7 @@ onBeforeUnmount(() => {
         </div>
 
         <div class="monitor-pane__body">
-            <!-- 4 张核心实时监控卡片 -->
+            <!-- 5 张核心实时监控卡片 -->
             <div class="monitor-cards">
                 <!-- 1. CPU 使用率 -->
                 <article class="metric-card">
@@ -690,7 +709,58 @@ onBeforeUnmount(() => {
                     />
                 </article>
 
-                <!-- 3. Docker 容器 -->
+                <!-- 3. 网络流量 -->
+                <article class="metric-card">
+                    <div class="metric-card__head">
+                        <div class="metric-card__label">
+                            <ArrowUpDown :size="14" :stroke-width="1.9" />
+                            <span>网络流量</span>
+                        </div>
+                        <span class="metric-card__count mono tabular-nums">
+                            {{ latestSnapshot ? `合计 ${formatBytesPerSec(netTotalRate)}` : '--' }}
+                        </span>
+                    </div>
+
+                    <div class="net-rate-grid tabular-nums mono">
+                        <div class="net-rate-grid__cell">
+                            <span class="net-rate-grid__key is-rx">
+                                <ArrowDown :size="11" :stroke-width="2.2" aria-hidden="true" />
+                                <span>下行</span>
+                            </span>
+                            <span class="net-rate-grid__val">
+                                {{ latestSnapshot ? formatBytesPerSec(netRxRate) : '--' }}
+                            </span>
+                        </div>
+                        <div class="net-rate-grid__cell">
+                            <span class="net-rate-grid__key is-tx">
+                                <ArrowUp :size="11" :stroke-width="2.2" aria-hidden="true" />
+                                <span>上行</span>
+                            </span>
+                            <span class="net-rate-grid__val">
+                                {{ latestSnapshot ? formatBytesPerSec(netTxRate) : '--' }}
+                            </span>
+                        </div>
+                    </div>
+
+                    <SparklineChart
+                        :points="netRxHistory"
+                        :secondary-points="netTxHistory"
+                        auto-scale
+                        :min-scale-max="1024"
+                        accent-color="var(--status-info)"
+                        secondary-accent-color="var(--accent)"
+                        primary-label="↓"
+                        secondary-label="↑"
+                        :danger-threshold="null"
+                        :value-formatter="formatBytesPerSec"
+                        :height="74"
+                        :sample-interval-ms="effectiveIntervalMs"
+                        :paused="paused"
+                        :is-visible="isWorkspaceVisible"
+                    />
+                </article>
+
+                <!-- 4. Docker 容器 -->
                 <article class="metric-card">
                     <div class="metric-card__head">
                         <div class="metric-card__label">
@@ -765,7 +835,7 @@ onBeforeUnmount(() => {
                     </div>
                 </article>
 
-                <!-- 4. 磁盘使用 -->
+                <!-- 5. 磁盘使用 -->
                 <article class="metric-card">
                     <div class="metric-card__head">
                         <div class="metric-card__label">
@@ -1118,6 +1188,7 @@ onBeforeUnmount(() => {
     font-weight: 600;
     color: var(--text-secondary);
     white-space: nowrap;
+    flex-shrink: 0;
 }
 
 .metric-card__value {
@@ -1181,6 +1252,51 @@ onBeforeUnmount(() => {
 .load-grid__val {
     color: var(--text-primary);
     font-weight: 600;
+}
+
+.net-rate-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px;
+}
+
+.net-rate-grid__cell {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    min-width: 0;
+    padding: 4px 8px;
+    border-radius: var(--radius-xs);
+    background-color: var(--bg-surface-muted);
+    border: 1px solid var(--border-faint);
+    font-size: 11px;
+}
+
+.net-rate-grid__key {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    font-size: 10.5px;
+    font-weight: 600;
+    white-space: nowrap;
+    flex-shrink: 0;
+}
+
+.net-rate-grid__key.is-rx {
+    color: var(--status-info);
+}
+
+.net-rate-grid__key.is-tx {
+    color: var(--accent);
+}
+
+.net-rate-grid__val {
+    color: var(--text-primary);
+    font-weight: 600;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
 }
 
 .metric-bar {

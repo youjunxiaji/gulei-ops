@@ -18,6 +18,7 @@ const METRICS_COMMAND: &str = concat!(
     r#"printf '===STAT===\n'; head -n 1 /proc/stat; "#,
     r#"printf '===LOAD===\n'; cat /proc/loadavg; "#,
     r#"printf '===MEM===\n'; cat /proc/meminfo; "#,
+    r#"printf '===NET===\n'; cat /proc/net/dev 2>/dev/null || true; "#,
     r#"printf '===DISK===\n'; df -P -B1 -x tmpfs -x devtmpfs -x squashfs -x overlay 2>/dev/null || df -P -k; "#,
     r#"printf '===DOCKER===\n'; "#,
     r#"if PATH="$PATH:/usr/local/bin:/usr/sbin" command -v docker >/dev/null 2>&1; then "#,
@@ -101,6 +102,8 @@ pub struct MonitorSnapshot {
     pub mem_used_bytes: u64,
     pub mem_total_bytes: u64,
     pub mem_usage_percent: f64,
+    pub net_rx_bytes_per_sec: f64,
+    pub net_tx_bytes_per_sec: f64,
     pub docker: DockerOverview,
     pub disks: Vec<DiskMetric>,
 }
@@ -129,12 +132,20 @@ enum MonitorCommand {
 #[derive(Debug, Default, Clone)]
 pub struct PrevMetricsState {
     cpu: Option<CpuSample>,
+    net: Option<NetSample>,
 }
 
 #[derive(Debug, Clone, Copy)]
 struct CpuSample {
     total: u64,
     idle: u64,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct NetSample {
+    timestamp_ms: u64,
+    rx_bytes: u64,
+    tx_bytes: u64,
 }
 
 // 管理所有活跃监控采集任务的控制通道。
@@ -553,7 +564,7 @@ async fn exec_metrics_command(
     .map_err(|_| SshAppError::channel_error("远程监控采集超时"))?
 }
 
-// 解析合并采集命令的标准输出，并结合上一次采样计算实时 CPU 使用率。
+// 解析合并采集命令的标准输出，并结合上一次采样计算实时 CPU 使用率与网络吞吐速率。
 pub fn parse_metrics_output(
     output: &str,
     timestamp_ms: u64,
@@ -573,10 +584,25 @@ pub fn parse_metrics_output(
     let (mem_used_bytes, mem_total_bytes, mem_usage_percent) =
         parse_meminfo(sections.get("MEM").copied().unwrap_or(""))?;
 
+    let net_sample = parse_net_dev(sections.get("NET").copied().unwrap_or("")).map(
+        |(rx_bytes, tx_bytes)| NetSample {
+            timestamp_ms,
+            rx_bytes,
+            tx_bytes,
+        },
+    );
+    let (net_rx_bytes_per_sec, net_tx_bytes_per_sec) = match (prev.net, net_sample) {
+        (Some(prev_net), Some(curr_net)) => compute_net_rates(prev_net, curr_net),
+        _ => (0.0, 0.0),
+    };
+
     let disks = parse_disks(sections.get("DISK").copied().unwrap_or(""));
     let docker = parse_docker(sections.get("DOCKER").copied().unwrap_or(""));
 
     prev.cpu = Some(cpu_sample);
+    if let Some(curr_net) = net_sample {
+        prev.net = Some(curr_net);
+    }
 
     Ok(MonitorSnapshot {
         timestamp_ms,
@@ -587,6 +613,8 @@ pub fn parse_metrics_output(
         mem_used_bytes,
         mem_total_bytes,
         mem_usage_percent,
+        net_rx_bytes_per_sec,
+        net_tx_bytes_per_sec,
         docker,
         disks,
     })
@@ -603,7 +631,9 @@ fn split_sections(output: &str) -> HashMap<&str, &str> {
         if let Some(key) = trimmed
             .strip_prefix("===")
             .and_then(|rest| rest.strip_suffix("==="))
-            .filter(|candidate| matches!(*candidate, "STAT" | "LOAD" | "MEM" | "DISK" | "DOCKER"))
+            .filter(|candidate| {
+                matches!(*candidate, "STAT" | "LOAD" | "MEM" | "NET" | "DISK" | "DOCKER")
+            })
         {
             if let Some(prev_key) = current_key {
                 map.insert(prev_key, &output[section_start..offset]);
@@ -714,6 +744,74 @@ fn parse_meminfo(section: &str) -> Result<(u64, u64, f64), String> {
     };
 
     Ok((used_bytes, total_bytes, usage_percent))
+}
+
+// 汇总 /proc/net/dev 中全部非虚拟网卡的累计收发字节数，排除回环与容器虚拟桥接避免重复计费。
+fn parse_net_dev(section: &str) -> Option<(u64, u64)> {
+    let mut primary_rx = 0u64;
+    let mut primary_tx = 0u64;
+    let mut has_primary = false;
+
+    let mut fallback_rx = 0u64;
+    let mut fallback_tx = 0u64;
+    let mut has_fallback = false;
+
+    for line in section.lines() {
+        let Some((raw_iface, raw_stats)) = line.split_once(':') else {
+            continue;
+        };
+        let iface = raw_iface.trim();
+        if iface.is_empty() || iface == "lo" {
+            continue;
+        }
+
+        let mut cols = raw_stats.split_whitespace();
+        let Some(rx_bytes) = cols.next().and_then(|v| v.parse::<u64>().ok()) else {
+            continue;
+        };
+        let Some(tx_bytes) = cols.nth(7).and_then(|v| v.parse::<u64>().ok()) else {
+            continue;
+        };
+
+        fallback_rx = fallback_rx.saturating_add(rx_bytes);
+        fallback_tx = fallback_tx.saturating_add(tx_bytes);
+        has_fallback = true;
+
+        if !is_ignored_net_interface(iface) {
+            primary_rx = primary_rx.saturating_add(rx_bytes);
+            primary_tx = primary_tx.saturating_add(tx_bytes);
+            has_primary = true;
+        }
+    }
+
+    if has_primary {
+        Some((primary_rx, primary_tx))
+    } else if has_fallback {
+        Some((fallback_rx, fallback_tx))
+    } else {
+        None
+    }
+}
+
+fn is_ignored_net_interface(name: &str) -> bool {
+    const IGNORED_PREFIXES: &[&str] = &[
+        "docker", "br-", "veth", "virbr", "cni", "flannel", "calico", "kube-", "cilium", "podman",
+        "lxcbr", "lxdbr", "incusbr", "dummy", "ifb", "sit", "ip6tnl", "gre",
+    ];
+    IGNORED_PREFIXES
+        .iter()
+        .any(|prefix| name.starts_with(prefix))
+}
+
+fn compute_net_rates(prev: NetSample, curr: NetSample) -> (f64, f64) {
+    let delta_ms = curr.timestamp_ms.saturating_sub(prev.timestamp_ms);
+    if delta_ms == 0 {
+        return (0.0, 0.0);
+    }
+    let delta_sec = (delta_ms as f64) / 1000.0;
+    let rx_delta = curr.rx_bytes.saturating_sub(prev.rx_bytes);
+    let tx_delta = curr.tx_bytes.saturating_sub(prev.tx_bytes);
+    (rx_delta as f64 / delta_sec, tx_delta as f64 / delta_sec)
 }
 
 fn parse_disks(section: &str) -> Vec<DiskMetric> {
@@ -987,6 +1085,15 @@ MemFree:         2000000 kB
 MemAvailable:    8192000 kB
 Buffers:          500000 kB
 Cached:          4000000 kB
+===NET===
+Inter-|   Receive                                                |  Transmit
+ face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed
+    lo: 9000000    1000    0    0    0     0          0         0  9000000    1000    0    0    0     0       0          0
+  eth0: 1000000    2000    0    0    0     0          0         0   500000    1500    0    0    0     0       0          0
+ ens33:  200000     400    0    0    0     0          0         0   100000     300    0    0    0     0       0          0
+docker0: 5000000   5000    0    0    0     0          0         0  4000000    4000    0    0    0     0       0          0
+veth12ab: 5000000  5000    0    0    0     0          0         0  4000000    4000    0    0    0     0       0          0
+br-9f8e: 1200000   1000    0    0    0     0          0         0  1000000     800    0    0    0     0       0          0
 ===DISK===
 Filesystem     1B-blocks        Used   Available Capacity Mounted on
 /dev/nvme0n1p2 500000000000 200000000000 300000000000 40% /data
@@ -1008,6 +1115,14 @@ cpu  1300 100 700 8400 500 0 0 0 0 0
 MemTotal:       16384000 kB
 MemFree:         2000000 kB
 MemAvailable:    4096000 kB
+===NET===
+Inter-|   Receive                                                |  Transmit
+ face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed
+    lo: 9999999    2000    0    0    0     0          0         0  9999999    2000    0    0    0     0       0          0
+  eth0: 1400000    2500    0    0    0     0          0         0   700000    1800    0    0    0     0       0          0
+ ens33:  400000     600    0    0    0     0          0         0   200000     400    0    0    0     0       0          0
+docker0: 9000000   9000    0    0    0     0          0         0  8000000    8000    0    0    0     0       0          0
+veth12ab: 9000000  9000    0    0    0     0          0         0  8000000    8000    0    0    0     0       0          0
 ===DISK===
 Filesystem     1B-blocks        Used   Available Capacity Mounted on
 /dev/nvme0n1p1 100000000000 25000000000 75000000000 25% /
@@ -1017,7 +1132,7 @@ STATUS:OK
 "#;
 
     #[test]
-    fn parses_delta_cpu_memory_disks_and_docker_containers() {
+    fn parses_delta_cpu_memory_network_disks_and_docker_containers() {
         let mut prev = PrevMetricsState::default();
 
         let snap1 = parse_metrics_output(SAMPLE_TICK_1, 1000, &mut prev).unwrap();
@@ -1028,6 +1143,8 @@ STATUS:OK
         assert_eq!(snap1.mem_total_bytes, 16_384_000 * 1024);
         assert_eq!(snap1.mem_used_bytes, 8_192_000 * 1024);
         assert!((snap1.mem_usage_percent - 50.0).abs() < 1e-6);
+        assert!((snap1.net_rx_bytes_per_sec - 0.0).abs() < f64::EPSILON);
+        assert!((snap1.net_tx_bytes_per_sec - 0.0).abs() < f64::EPSILON);
 
         // 磁盘应去重挂载点并将根目录 / 排在首位。
         assert_eq!(snap1.disks.len(), 2);
@@ -1055,16 +1172,55 @@ STATUS:OK
         assert_eq!(snap1.docker.containers[3].name, "redis-cache");
         assert_eq!(snap1.docker.containers[3].state, DockerContainerState::Exited);
 
-        // 第二次采样间隔 2 秒：CPU total delta = 1000，idle delta = 500，使用率应为 50%。
+        // 第二次采样间隔 2 秒：
+        // CPU total delta = 1000，idle delta = 500，使用率应为 50%；
+        // 网络仅汇总 eth0 + ens33（忽略 lo / docker0 / veth / br-）：
+        // RX delta = (1_400_000 + 400_000) - (1_000_000 + 200_000) = 600_000 B -> 300_000 B/s
+        // TX delta = (700_000 + 200_000) - (500_000 + 100_000) = 300_000 B -> 150_000 B/s
         let snap2 = parse_metrics_output(SAMPLE_TICK_2, 3000, &mut prev).unwrap();
         assert!((snap2.cpu_usage_percent - 50.0).abs() < 1e-6);
         assert!((snap2.mem_usage_percent - 75.0).abs() < 1e-6);
+        assert!((snap2.net_rx_bytes_per_sec - 300_000.0).abs() < 1e-6);
+        assert!((snap2.net_tx_bytes_per_sec - 150_000.0).abs() < 1e-6);
         assert_eq!(snap2.docker.running_count, 1);
         assert_eq!(snap2.docker.total_count, 1);
         assert_eq!(
             snap2.docker.containers[0].ports,
             "127.0.0.1:8000->8000/tcp"
         );
+    }
+
+    #[test]
+    fn handles_virtual_only_net_fallback_and_rate_edge_cases() {
+        // 仅存在非 lo 虚拟网卡时应自动回退汇总，并排除 lo。
+        let virtual_only = r#"
+Inter-|   Receive                                                |  Transmit
+ face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed
+    lo: 500000     100    0    0    0     0          0         0   500000     100    0    0    0     0       0          0
+veth01: 120000     200    0    0    0     0          0         0    80000     150    0    0    0     0       0          0
+"#;
+        assert_eq!(parse_net_dev(virtual_only), Some((120_000, 80_000)));
+        assert_eq!(parse_net_dev(""), None);
+
+        // 时间差为 0 或计数器回绕重置时安全返回 0。
+        let prev = NetSample {
+            timestamp_ms: 5000,
+            rx_bytes: 1_000_000,
+            tx_bytes: 500_000,
+        };
+        let same_ts = NetSample {
+            timestamp_ms: 5000,
+            rx_bytes: 2_000_000,
+            tx_bytes: 900_000,
+        };
+        assert_eq!(compute_net_rates(prev, same_ts), (0.0, 0.0));
+
+        let reset_counter = NetSample {
+            timestamp_ms: 7000,
+            rx_bytes: 100,
+            tx_bytes: 50,
+        };
+        assert_eq!(compute_net_rates(prev, reset_counter), (0.0, 0.0));
     }
 
     #[test]
@@ -1155,6 +1311,8 @@ STATUS:NOT_INSTALLED
             mem_used_bytes: 1024,
             mem_total_bytes: 2048,
             mem_usage_percent: 50.0,
+            net_rx_bytes_per_sec: 12_500.0,
+            net_tx_bytes_per_sec: 3_400.0,
             docker: DockerOverview {
                 availability: DockerAvailability::Available,
                 message: String::new(),
@@ -1198,6 +1356,8 @@ STATUS:NOT_INSTALLED
         assert_eq!(val["memUsedBytes"], 1024);
         assert_eq!(val["memTotalBytes"], 2048);
         assert_eq!(val["memUsagePercent"], 50.0);
+        assert_eq!(val["netRxBytesPerSec"], 12_500.0);
+        assert_eq!(val["netTxBytesPerSec"], 3_400.0);
         assert_eq!(val["docker"]["availability"], "available");
         assert_eq!(val["docker"]["runningCount"], 1);
         assert_eq!(val["docker"]["totalCount"], 2);

@@ -23,7 +23,7 @@ description: "在 gulei-ops 中编写或运行 Rust 单元测试、前端类型�
     - `workspace_store.rs`：使用 `std::env::temp_dir()` 隔离目录测试 CRUD、比例更新、`reorder` 顺序持久化、`touch` 与 4 空格 JSON 格式；
     - `ssh_pool.rs`：加密私钥缺密码/错密码识别、RSA 哈希协商判定、内存密码缓存与结构化错误码前缀；
     - `terminal.rs`：启动目录与命令的单引号安全转义、`TerminalEvent` JSON 字段命名；
-    - `monitor.rs`：CPU 双采样差值、旧内核无 `MemAvailable` 回退、`df -B1` 与 `df -k` 换算、`docker ps -a` 状态与可用性回退、`load1m`/`load5m`/`load15m` 序列化。
+    - `monitor.rs`：CPU 双采样差值、旧内核无 `MemAvailable` 回退、`/proc/net/dev` 物理网卡汇总与虚拟桥接过滤、`df -B1` 与 `df -k` 换算、`docker ps -a` 状态与可用性回退、`load1m`/`load5m`/`load15m` 及网络速率序列化。
 - 修改任何跨 IPC 字段或事件枚举时，必须同步补齐或更新 `serde_json::to_value` 断言，确保与 `src/types/ops.ts` 字节级一致。
 
 ## 真机联调与生产安全边界
@@ -33,7 +33,7 @@ description: "在 gulei-ops 中编写或运行 Rust 单元测试、前端类型�
     1. SSH 主机抽屉正确列出 `~/.ssh/config` 全部主机，点击刷新可热更新；
     2. 点选工作区后多面板一次 SSH 握手连上，终端自动进入 `startupDir` 且 Powerlevel10k 图标与中文正常渲染；
     3. 拖拽分屏宽度与单面板最大化时终端行列自动重适配，重启后保留分屏比例；
-    4. 状态监控首帧即显示非零真实 CPU 使用率，Docker 容器状态与全部磁盘挂载点列表、暂停/恢复与手动刷新正常；
+    4. 状态监控首帧即显示非零真实 CPU 使用率与网络下行/上行总速率趋势，Docker 容器状态与全部磁盘挂载点列表、暂停/恢复与手动刷新正常；
     5. 多工作区标签切换不断线，关闭标签后释放对应连接。
 
 ## macOS 打包发布

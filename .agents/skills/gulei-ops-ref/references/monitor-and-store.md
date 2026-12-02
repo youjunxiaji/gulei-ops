@@ -12,9 +12,10 @@
     - `/proc/stat` 首行：与上一次采样计算差值，得出实时 CPU 使用率百分比；
     - `/proc/loadavg`：解析 1M / 5M / 15M 系统负载；
     - `/proc/meminfo`：优先取 `MemTotal` 与 `MemAvailable`，旧内核缺失 `MemAvailable` 时自动回退为 `MemFree + Buffers + Cached`；
+    - `/proc/net/dev`：汇总物理网卡下行（RX）与上行（TX）累计字节并结合上次采样时间差算出总吞吐速率（B/s），默认排除 `lo` 与常见容器/虚拟网桥（`docker*`、`br-*`、`veth*`、`virbr*`、`cni*` 等）避免重复计费，若无物理网卡则自动回退汇总非 `lo` 接口；
     - `df -P -B1 -x tmpfs -x devtmpfs -x squashfs -x overlay`（不兼容时回退 `df -P -k` 并换算字节）：按挂载点去重，并将 `/` 排序置顶；
     - `docker ps -a`（Tab 分隔格式化输出）：按运行状态优先级（运行中、重启中、已暂停等）与名称排序并统计运行数；未安装 Docker、无 daemon 权限或服务未运行时返回结构化可用性状态与提示，不影响其余系统指标采集。
-- 首次连接执行间隔 200ms 的快速双采样，使面板首帧即展示真实 CPU 使用率，避免首帧全 0。
+- 首次连接执行间隔 200ms 的快速双采样，使面板首帧即展示真实 CPU 使用率与网络收发速率，避免首帧全 0。
 - `MonitorSnapshot` 对 `load1m`、`load5m`、`load15m` 显式标注 `#[serde(rename = "...")]`，避免 serde 对下划线加数字的默认转换与前端类型不一致。
 - 通过命令通道支持 `refresh_monitor`（立即采样）、`set_monitor_paused`（暂停/恢复）与 `stop_monitor`（立即中止 Tokio 任务并释放 SSH 连接引用）。
 - 仅在前端保留最近 48 个点（可视窗口固定 44 个采样间隔，默认 2s 间隔约 88s 窗口，其余点数用于左右边缘平滑滚动缓冲）的滚动内存序列，不写任何历史时序数据库。

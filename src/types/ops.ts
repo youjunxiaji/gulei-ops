@@ -180,6 +180,8 @@ export interface MonitorSnapshot {
     memUsedBytes: number;
     memTotalBytes: number;
     memUsagePercent: number;
+    netRxBytesPerSec: number;
+    netTxBytesPerSec: number;
     docker: DockerOverview;
     disks: DiskMetric[];
 }
