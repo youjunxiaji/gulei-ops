@@ -53,6 +53,37 @@ export interface SparklinePoint {
     value: number;
 }
 
+// 服务器综合吃力程度档位枚举
+export enum ServerPressureLevel {
+    Idle = 'idle',
+    Normal = 'normal',
+    Busy = 'busy',
+    Strained = 'strained',
+    Overloaded = 'overloaded',
+}
+
+// 压力评估单维度归因项
+export interface ServerPressureFactor {
+    key: string;
+    label: string;
+    valueText: string;
+    shortReason: string;
+    score: number;
+    level: ServerPressureLevel;
+}
+
+// 服务器综合吃力程度评估结果
+export interface ServerPressureSummary {
+    level: ServerPressureLevel;
+    label: string;
+    score: number;
+    bottleneckReason: string | null;
+    cpuCores: number;
+    load1mRatio: number;
+    hasPsi: boolean;
+    factors: ServerPressureFactor[];
+}
+
 // 统一解析后的 IPC 错误结构
 export interface ParsedError {
     code: ErrorCode | null;

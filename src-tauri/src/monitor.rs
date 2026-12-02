@@ -16,9 +16,11 @@ const MAX_CONSECUTIVE_ERRORS: u32 = 3;
 
 const METRICS_COMMAND: &str = concat!(
     r#"printf '===STAT===\n'; head -n 1 /proc/stat; "#,
+    r#"printf '===CORES===\n'; nproc 2>/dev/null || grep -c '^processor' /proc/cpuinfo 2>/dev/null || echo 1; "#,
     r#"printf '===LOAD===\n'; cat /proc/loadavg; "#,
     r#"printf '===MEM===\n'; cat /proc/meminfo; "#,
     r#"printf '===NET===\n'; cat /proc/net/dev 2>/dev/null || true; "#,
+    r#"printf '===PSI===\n'; for f in cpu memory io; do if [ -r "/proc/pressure/$f" ]; then printf '%s ' "$f"; head -n 1 "/proc/pressure/$f" 2>/dev/null; fi; done; "#,
     r#"printf '===DISK===\n'; df -P -B1 -x tmpfs -x devtmpfs -x squashfs -x overlay 2>/dev/null || df -P -k; "#,
     r#"printf '===DOCKER===\n'; "#,
     r#"if PATH="$PATH:/usr/local/bin:/usr/sbin" command -v docker >/dev/null 2>&1; then "#,
@@ -87,12 +89,22 @@ pub struct DockerOverview {
     pub containers: Vec<DockerContainerMetric>,
 }
 
+// Linux PSI（Pressure Stall Information）10 秒窗口停顿占比（%）。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PressureMetrics {
+    pub cpu_some_avg10: Option<f64>,
+    pub mem_some_avg10: Option<f64>,
+    pub io_some_avg10: Option<f64>,
+}
+
 // 单次 Linux 资源采集快照。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MonitorSnapshot {
     pub timestamp_ms: u64,
     pub cpu_usage_percent: f64,
+    pub cpu_cores: u32,
     #[serde(rename = "load1m")]
     pub load_1m: f64,
     #[serde(rename = "load5m")]
@@ -104,6 +116,8 @@ pub struct MonitorSnapshot {
     pub mem_usage_percent: f64,
     pub net_rx_bytes_per_sec: f64,
     pub net_tx_bytes_per_sec: f64,
+    pub net_error_per_sec: f64,
+    pub pressure: PressureMetrics,
     pub docker: DockerOverview,
     pub disks: Vec<DiskMetric>,
 }
@@ -146,6 +160,7 @@ struct NetSample {
     timestamp_ms: u64,
     rx_bytes: u64,
     tx_bytes: u64,
+    error_packets: u64,
 }
 
 // 管理所有活跃监控采集任务的控制通道。
@@ -577,6 +592,7 @@ pub fn parse_metrics_output(
         Some(prev_cpu) => compute_cpu_percent(prev_cpu, cpu_sample),
         None => 0.0,
     };
+    let cpu_cores = parse_cpu_cores(sections.get("CORES").copied().unwrap_or(""));
 
     let (load_1m, load_5m, load_15m) =
         parse_loadavg(sections.get("LOAD").copied().unwrap_or(""))?;
@@ -585,17 +601,20 @@ pub fn parse_metrics_output(
         parse_meminfo(sections.get("MEM").copied().unwrap_or(""))?;
 
     let net_sample = parse_net_dev(sections.get("NET").copied().unwrap_or("")).map(
-        |(rx_bytes, tx_bytes)| NetSample {
+        |(rx_bytes, tx_bytes, error_packets)| NetSample {
             timestamp_ms,
             rx_bytes,
             tx_bytes,
+            error_packets,
         },
     );
-    let (net_rx_bytes_per_sec, net_tx_bytes_per_sec) = match (prev.net, net_sample) {
-        (Some(prev_net), Some(curr_net)) => compute_net_rates(prev_net, curr_net),
-        _ => (0.0, 0.0),
-    };
+    let (net_rx_bytes_per_sec, net_tx_bytes_per_sec, net_error_per_sec) =
+        match (prev.net, net_sample) {
+            (Some(prev_net), Some(curr_net)) => compute_net_rates(prev_net, curr_net),
+            _ => (0.0, 0.0, 0.0),
+        };
 
+    let pressure = parse_psi(sections.get("PSI").copied().unwrap_or(""));
     let disks = parse_disks(sections.get("DISK").copied().unwrap_or(""));
     let docker = parse_docker(sections.get("DOCKER").copied().unwrap_or(""));
 
@@ -607,6 +626,7 @@ pub fn parse_metrics_output(
     Ok(MonitorSnapshot {
         timestamp_ms,
         cpu_usage_percent,
+        cpu_cores,
         load_1m,
         load_5m,
         load_15m,
@@ -615,6 +635,8 @@ pub fn parse_metrics_output(
         mem_usage_percent,
         net_rx_bytes_per_sec,
         net_tx_bytes_per_sec,
+        net_error_per_sec,
+        pressure,
         docker,
         disks,
     })
@@ -632,7 +654,10 @@ fn split_sections(output: &str) -> HashMap<&str, &str> {
             .strip_prefix("===")
             .and_then(|rest| rest.strip_suffix("==="))
             .filter(|candidate| {
-                matches!(*candidate, "STAT" | "LOAD" | "MEM" | "NET" | "DISK" | "DOCKER")
+                matches!(
+                    *candidate,
+                    "STAT" | "CORES" | "LOAD" | "MEM" | "NET" | "PSI" | "DISK" | "DOCKER"
+                )
             })
         {
             if let Some(prev_key) = current_key {
@@ -681,6 +706,16 @@ fn compute_cpu_percent(prev: CpuSample, curr: CpuSample) -> f64 {
     let idle_delta = curr.idle.saturating_sub(prev.idle);
     let busy_delta = total_delta.saturating_sub(idle_delta);
     ((busy_delta as f64 / total_delta as f64) * 100.0).clamp(0.0, 100.0)
+}
+
+fn parse_cpu_cores(section: &str) -> u32 {
+    section
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .and_then(|line| line.parse::<u32>().ok())
+        .filter(|&cores| cores > 0)
+        .unwrap_or(1)
 }
 
 fn parse_loadavg(section: &str) -> Result<(f64, f64, f64), String> {
@@ -746,14 +781,16 @@ fn parse_meminfo(section: &str) -> Result<(u64, u64, f64), String> {
     Ok((used_bytes, total_bytes, usage_percent))
 }
 
-// 汇总 /proc/net/dev 中全部非虚拟网卡的累计收发字节数，排除回环与容器虚拟桥接避免重复计费。
-fn parse_net_dev(section: &str) -> Option<(u64, u64)> {
+// 汇总 /proc/net/dev 中全部非虚拟网卡的累计收发字节与错包/丢包计数，排除回环与容器虚拟桥接避免重复计费。
+fn parse_net_dev(section: &str) -> Option<(u64, u64, u64)> {
     let mut primary_rx = 0u64;
     let mut primary_tx = 0u64;
+    let mut primary_err = 0u64;
     let mut has_primary = false;
 
     let mut fallback_rx = 0u64;
     let mut fallback_tx = 0u64;
+    let mut fallback_err = 0u64;
     let mut has_fallback = false;
 
     for line in section.lines() {
@@ -765,29 +802,42 @@ fn parse_net_dev(section: &str) -> Option<(u64, u64)> {
             continue;
         }
 
-        let mut cols = raw_stats.split_whitespace();
-        let Some(rx_bytes) = cols.next().and_then(|v| v.parse::<u64>().ok()) else {
+        let cols: Vec<&str> = raw_stats.split_whitespace().collect();
+        if cols.len() < 9 {
+            continue;
+        }
+        let Some(rx_bytes) = cols[0].parse::<u64>().ok() else {
             continue;
         };
-        let Some(tx_bytes) = cols.nth(7).and_then(|v| v.parse::<u64>().ok()) else {
+        let Some(tx_bytes) = cols[8].parse::<u64>().ok() else {
             continue;
         };
+        let rx_errs = cols.get(2).and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
+        let rx_drop = cols.get(3).and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
+        let tx_errs = cols.get(10).and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
+        let tx_drop = cols.get(11).and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
+        let err_packets = rx_errs
+            .saturating_add(rx_drop)
+            .saturating_add(tx_errs)
+            .saturating_add(tx_drop);
 
         fallback_rx = fallback_rx.saturating_add(rx_bytes);
         fallback_tx = fallback_tx.saturating_add(tx_bytes);
+        fallback_err = fallback_err.saturating_add(err_packets);
         has_fallback = true;
 
         if !is_ignored_net_interface(iface) {
             primary_rx = primary_rx.saturating_add(rx_bytes);
             primary_tx = primary_tx.saturating_add(tx_bytes);
+            primary_err = primary_err.saturating_add(err_packets);
             has_primary = true;
         }
     }
 
     if has_primary {
-        Some((primary_rx, primary_tx))
+        Some((primary_rx, primary_tx, primary_err))
     } else if has_fallback {
-        Some((fallback_rx, fallback_tx))
+        Some((fallback_rx, fallback_tx, fallback_err))
     } else {
         None
     }
@@ -803,15 +853,44 @@ fn is_ignored_net_interface(name: &str) -> bool {
         .any(|prefix| name.starts_with(prefix))
 }
 
-fn compute_net_rates(prev: NetSample, curr: NetSample) -> (f64, f64) {
+fn compute_net_rates(prev: NetSample, curr: NetSample) -> (f64, f64, f64) {
     let delta_ms = curr.timestamp_ms.saturating_sub(prev.timestamp_ms);
     if delta_ms == 0 {
-        return (0.0, 0.0);
+        return (0.0, 0.0, 0.0);
     }
     let delta_sec = (delta_ms as f64) / 1000.0;
     let rx_delta = curr.rx_bytes.saturating_sub(prev.rx_bytes);
     let tx_delta = curr.tx_bytes.saturating_sub(prev.tx_bytes);
-    (rx_delta as f64 / delta_sec, tx_delta as f64 / delta_sec)
+    let err_delta = curr.error_packets.saturating_sub(prev.error_packets);
+    (
+        rx_delta as f64 / delta_sec,
+        tx_delta as f64 / delta_sec,
+        err_delta as f64 / delta_sec,
+    )
+}
+
+// 解析 /proc/pressure/{cpu,memory,io} 的 some avg10 停顿占比（%）。
+fn parse_psi(section: &str) -> PressureMetrics {
+    let mut metrics = PressureMetrics::default();
+    for line in section.lines() {
+        let mut parts = line.split_whitespace();
+        let Some(kind) = parts.next() else {
+            continue;
+        };
+        let avg10 = parts
+            .find_map(|token| token.strip_prefix("avg10="))
+            .and_then(|raw| raw.parse::<f64>().ok())
+            .filter(|val| val.is_finite())
+            .map(|val| val.clamp(0.0, 100.0));
+
+        match kind {
+            "cpu" => metrics.cpu_some_avg10 = avg10,
+            "memory" => metrics.mem_some_avg10 = avg10,
+            "io" => metrics.io_some_avg10 = avg10,
+            _ => {}
+        }
+    }
+    metrics
 }
 
 fn parse_disks(section: &str) -> Vec<DiskMetric> {
@@ -1077,6 +1156,8 @@ mod tests {
 
     const SAMPLE_TICK_1: &str = r#"===STAT===
 cpu  1000 100 500 8000 400 0 0 0 0 0
+===CORES===
+8
 ===LOAD===
 0.42 0.38 0.31 1/234 12345
 ===MEM===
@@ -1089,11 +1170,15 @@ Cached:          4000000 kB
 Inter-|   Receive                                                |  Transmit
  face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed
     lo: 9000000    1000    0    0    0     0          0         0  9000000    1000    0    0    0     0       0          0
-  eth0: 1000000    2000    0    0    0     0          0         0   500000    1500    0    0    0     0       0          0
+  eth0: 1000000    2000    1    2    0     0          0         0   500000    1500    0    1    0     0       0          0
  ens33:  200000     400    0    0    0     0          0         0   100000     300    0    0    0     0       0          0
-docker0: 5000000   5000    0    0    0     0          0         0  4000000    4000    0    0    0     0       0          0
+docker0: 5000000   5000   10   20    0     0          0         0  4000000    4000    5    5    0     0       0          0
 veth12ab: 5000000  5000    0    0    0     0          0         0  4000000    4000    0    0    0     0       0          0
 br-9f8e: 1200000   1000    0    0    0     0          0         0  1000000     800    0    0    0     0       0          0
+===PSI===
+cpu some avg10=1.25 avg60=0.80 avg300=0.50 total=12345
+memory some avg10=0.40 avg60=0.20 avg300=0.10 total=222
+io some avg10=12.50 avg60=6.00 avg300=3.00 total=9876
 ===DISK===
 Filesystem     1B-blocks        Used   Available Capacity Mounted on
 /dev/nvme0n1p2 500000000000 200000000000 300000000000 40% /data
@@ -1109,6 +1194,8 @@ c0d39dcaeb9e	/web-gateway	nginx:1.27-alpine	running	Up 3 days (healthy)	0.0.0.0:
 
     const SAMPLE_TICK_2: &str = r#"===STAT===
 cpu  1300 100 700 8400 500 0 0 0 0 0
+===CORES===
+8
 ===LOAD===
 0.85 0.50 0.35 2/240 12399
 ===MEM===
@@ -1119,10 +1206,14 @@ MemAvailable:    4096000 kB
 Inter-|   Receive                                                |  Transmit
  face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed
     lo: 9999999    2000    0    0    0     0          0         0  9999999    2000    0    0    0     0       0          0
-  eth0: 1400000    2500    0    0    0     0          0         0   700000    1800    0    0    0     0       0          0
+  eth0: 1400000    2500    2    5    0     0          0         0   700000    1800    1    2    0     0       0          0
  ens33:  400000     600    0    0    0     0          0         0   200000     400    0    0    0     0       0          0
-docker0: 9000000   9000    0    0    0     0          0         0  8000000    8000    0    0    0     0       0          0
+docker0: 9000000   9000   99   99    0     0          0         0  8000000    8000   99   99    0     0       0          0
 veth12ab: 9000000  9000    0    0    0     0          0         0  8000000    8000    0    0    0     0       0          0
+===PSI===
+cpu some avg10=4.50 avg60=2.10 avg300=1.00 total=22345
+memory some avg10=0.00 avg60=0.00 avg300=0.00 total=222
+io some avg10=18.25 avg60=9.00 avg300=4.00 total=19876
 ===DISK===
 Filesystem     1B-blocks        Used   Available Capacity Mounted on
 /dev/nvme0n1p1 100000000000 25000000000 75000000000 25% /
@@ -1137,6 +1228,7 @@ STATUS:OK
 
         let snap1 = parse_metrics_output(SAMPLE_TICK_1, 1000, &mut prev).unwrap();
         assert!((snap1.cpu_usage_percent - 0.0).abs() < f64::EPSILON);
+        assert_eq!(snap1.cpu_cores, 8);
         assert!((snap1.load_1m - 0.42).abs() < 1e-6);
         assert!((snap1.load_5m - 0.38).abs() < 1e-6);
         assert!((snap1.load_15m - 0.31).abs() < 1e-6);
@@ -1145,6 +1237,10 @@ STATUS:OK
         assert!((snap1.mem_usage_percent - 50.0).abs() < 1e-6);
         assert!((snap1.net_rx_bytes_per_sec - 0.0).abs() < f64::EPSILON);
         assert!((snap1.net_tx_bytes_per_sec - 0.0).abs() < f64::EPSILON);
+        assert!((snap1.net_error_per_sec - 0.0).abs() < f64::EPSILON);
+        assert_eq!(snap1.pressure.cpu_some_avg10, Some(1.25));
+        assert_eq!(snap1.pressure.mem_some_avg10, Some(0.4));
+        assert_eq!(snap1.pressure.io_some_avg10, Some(12.5));
 
         // 磁盘应去重挂载点并将根目录 / 排在首位。
         assert_eq!(snap1.disks.len(), 2);
@@ -1175,13 +1271,18 @@ STATUS:OK
         // 第二次采样间隔 2 秒：
         // CPU total delta = 1000，idle delta = 500，使用率应为 50%；
         // 网络仅汇总 eth0 + ens33（忽略 lo / docker0 / veth / br-）：
-        // RX delta = (1_400_000 + 400_000) - (1_000_000 + 200_000) = 600_000 B -> 300_000 B/s
-        // TX delta = (700_000 + 200_000) - (500_000 + 100_000) = 300_000 B -> 150_000 B/s
+        // RX delta = 600_000 B -> 300_000 B/s；TX delta = 300_000 B -> 150_000 B/s
+        // 错误/丢包 delta = (2 + 5 + 1 + 2) - (1 + 2 + 0 + 1) = 6 -> 3.0 /s
         let snap2 = parse_metrics_output(SAMPLE_TICK_2, 3000, &mut prev).unwrap();
         assert!((snap2.cpu_usage_percent - 50.0).abs() < 1e-6);
+        assert_eq!(snap2.cpu_cores, 8);
         assert!((snap2.mem_usage_percent - 75.0).abs() < 1e-6);
         assert!((snap2.net_rx_bytes_per_sec - 300_000.0).abs() < 1e-6);
         assert!((snap2.net_tx_bytes_per_sec - 150_000.0).abs() < 1e-6);
+        assert!((snap2.net_error_per_sec - 3.0).abs() < 1e-6);
+        assert_eq!(snap2.pressure.cpu_some_avg10, Some(4.5));
+        assert_eq!(snap2.pressure.mem_some_avg10, Some(0.0));
+        assert_eq!(snap2.pressure.io_some_avg10, Some(18.25));
         assert_eq!(snap2.docker.running_count, 1);
         assert_eq!(snap2.docker.total_count, 1);
         assert_eq!(
@@ -1197,30 +1298,38 @@ STATUS:OK
 Inter-|   Receive                                                |  Transmit
  face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed
     lo: 500000     100    0    0    0     0          0         0   500000     100    0    0    0     0       0          0
-veth01: 120000     200    0    0    0     0          0         0    80000     150    0    0    0     0       0          0
+veth01: 120000     200    1    2    0     0          0         0    80000     150    3    4    0     0       0          0
 "#;
-        assert_eq!(parse_net_dev(virtual_only), Some((120_000, 80_000)));
+        assert_eq!(parse_net_dev(virtual_only), Some((120_000, 80_000, 10)));
         assert_eq!(parse_net_dev(""), None);
+
+        // 缺少 CORES 或 PSI 时应优雅回退为 1 核与空 PSI。
+        assert_eq!(parse_cpu_cores(""), 1);
+        assert_eq!(parse_cpu_cores("0\n"), 1);
+        assert_eq!(parse_psi(""), PressureMetrics::default());
 
         // 时间差为 0 或计数器回绕重置时安全返回 0。
         let prev = NetSample {
             timestamp_ms: 5000,
             rx_bytes: 1_000_000,
             tx_bytes: 500_000,
+            error_packets: 20,
         };
         let same_ts = NetSample {
             timestamp_ms: 5000,
             rx_bytes: 2_000_000,
             tx_bytes: 900_000,
+            error_packets: 30,
         };
-        assert_eq!(compute_net_rates(prev, same_ts), (0.0, 0.0));
+        assert_eq!(compute_net_rates(prev, same_ts), (0.0, 0.0, 0.0));
 
         let reset_counter = NetSample {
             timestamp_ms: 7000,
             rx_bytes: 100,
             tx_bytes: 50,
+            error_packets: 0,
         };
-        assert_eq!(compute_net_rates(prev, reset_counter), (0.0, 0.0));
+        assert_eq!(compute_net_rates(prev, reset_counter), (0.0, 0.0, 0.0));
     }
 
     #[test]
@@ -1305,6 +1414,7 @@ STATUS:NOT_INSTALLED
         let snap = MonitorSnapshot {
             timestamp_ms: 1_700_000_000_000,
             cpu_usage_percent: 33.5,
+            cpu_cores: 8,
             load_1m: 0.4,
             load_5m: 0.3,
             load_15m: 0.2,
@@ -1313,6 +1423,12 @@ STATUS:NOT_INSTALLED
             mem_usage_percent: 50.0,
             net_rx_bytes_per_sec: 12_500.0,
             net_tx_bytes_per_sec: 3_400.0,
+            net_error_per_sec: 0.5,
+            pressure: PressureMetrics {
+                cpu_some_avg10: Some(1.2),
+                mem_some_avg10: Some(0.0),
+                io_some_avg10: Some(3.4),
+            },
             docker: DockerOverview {
                 availability: DockerAvailability::Available,
                 message: String::new(),
@@ -1349,6 +1465,7 @@ STATUS:NOT_INSTALLED
         let val = serde_json::to_value(&snap).unwrap();
         assert_eq!(val["timestampMs"], 1_700_000_000_000u64);
         assert_eq!(val["cpuUsagePercent"], 33.5);
+        assert_eq!(val["cpuCores"], 8);
         assert_eq!(val["load1m"], 0.4);
         assert_eq!(val["load5m"], 0.3);
         assert_eq!(val["load15m"], 0.2);
@@ -1358,6 +1475,10 @@ STATUS:NOT_INSTALLED
         assert_eq!(val["memUsagePercent"], 50.0);
         assert_eq!(val["netRxBytesPerSec"], 12_500.0);
         assert_eq!(val["netTxBytesPerSec"], 3_400.0);
+        assert_eq!(val["netErrorPerSec"], 0.5);
+        assert_eq!(val["pressure"]["cpuSomeAvg10"], 1.2);
+        assert_eq!(val["pressure"]["memSomeAvg10"], 0.0);
+        assert_eq!(val["pressure"]["ioSomeAvg10"], 3.4);
         assert_eq!(val["docker"]["availability"], "available");
         assert_eq!(val["docker"]["runningCount"], 1);
         assert_eq!(val["docker"]["totalCount"], 2);

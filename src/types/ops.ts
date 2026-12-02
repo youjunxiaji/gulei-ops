@@ -171,9 +171,16 @@ export interface DockerOverview {
     containers: DockerContainerMetric[];
 }
 
+export interface PressureMetrics {
+    cpuSomeAvg10: number | null;
+    memSomeAvg10: number | null;
+    ioSomeAvg10: number | null;
+}
+
 export interface MonitorSnapshot {
     timestampMs: number;
     cpuUsagePercent: number;
+    cpuCores: number;
     load1m: number;
     load5m: number;
     load15m: number;
@@ -182,6 +189,8 @@ export interface MonitorSnapshot {
     memUsagePercent: number;
     netRxBytesPerSec: number;
     netTxBytesPerSec: number;
+    netErrorPerSec: number;
+    pressure: PressureMetrics;
     docker: DockerOverview;
     disks: DiskMetric[];
 }

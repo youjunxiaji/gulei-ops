@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { Channel } from '@tauri-apps/api/core';
-import { NEllipsis, type PopoverProps } from 'naive-ui';
+import { NEllipsis, NTag, NTooltip, type PopoverProps } from 'naive-ui';
 import {
     Activity,
     AlertCircle,
@@ -11,6 +11,7 @@ import {
     ChevronRight,
     Container,
     Cpu,
+    Gauge,
     HardDrive,
     KeyRound,
     Maximize2,
@@ -45,6 +46,8 @@ import {
 import {
     MonitorEventType,
     MonitorRefreshOption,
+    ServerPressureLevel,
+    ServerPressureSummary,
     SparklinePoint,
 } from '../types/ui';
 import {
@@ -55,6 +58,10 @@ import {
     matchErrorCode,
     parseErrorPayload,
 } from '../utils/format';
+import {
+    evaluateServerPressure,
+    getLoadRatioToneClass,
+} from '../utils/serverPressure';
 import DockerDetailDrawer from './DockerDetailDrawer.vue';
 import SparklineChart from './SparklineChart.vue';
 
@@ -213,10 +220,74 @@ const isDockerNoticeWarn = computed<boolean>(() => {
 const disks = computed<DiskMetric[]>(() => latestSnapshot.value?.disks ?? []);
 
 const cpuUsage = computed<number>(() => latestSnapshot.value?.cpuUsagePercent ?? 0);
+const cpuCores = computed<number>(() => Math.max(1, latestSnapshot.value?.cpuCores ?? 1));
 const memUsage = computed<number>(() => latestSnapshot.value?.memUsagePercent ?? 0);
 const netRxRate = computed<number>(() => latestSnapshot.value?.netRxBytesPerSec ?? 0);
 const netTxRate = computed<number>(() => latestSnapshot.value?.netTxBytesPerSec ?? 0);
 const netTotalRate = computed<number>(() => netRxRate.value + netTxRate.value);
+
+const serverPressure = computed<ServerPressureSummary | null>(() =>
+    latestSnapshot.value ? evaluateServerPressure(latestSnapshot.value) : null,
+);
+
+type PressureTagType = 'success' | 'warning' | 'error';
+type LoadTrendTagType = 'success' | 'info' | 'warning' | 'error';
+
+const getPressureToneClass = (level: ServerPressureLevel): string => {
+    switch (level) {
+        case ServerPressureLevel.Overloaded:
+        case ServerPressureLevel.Strained:
+            return 'is-danger';
+        case ServerPressureLevel.Busy:
+            return 'is-warn';
+        case ServerPressureLevel.Idle:
+        case ServerPressureLevel.Normal:
+        default:
+            return 'is-online';
+    }
+};
+
+const getPressureTagType = (level: ServerPressureLevel): PressureTagType => {
+    switch (level) {
+        case ServerPressureLevel.Overloaded:
+        case ServerPressureLevel.Strained:
+            return 'error';
+        case ServerPressureLevel.Busy:
+            return 'warning';
+        case ServerPressureLevel.Idle:
+        case ServerPressureLevel.Normal:
+        default:
+            return 'success';
+    }
+};
+
+const formatLoadPercent = (loadValue: number): number =>
+    Math.round((loadValue / cpuCores.value) * 100);
+
+const loadTrendBadge = computed<{ label: string; tagType: LoadTrendTagType }>(() => {
+    const snap = latestSnapshot.value;
+    if (!snap) {
+        return { label: '等待采样', tagType: 'info' };
+    }
+    const cores = cpuCores.value;
+    const trendDelta = Math.max(0.25, cores * 0.12);
+    const rising = snap.load1m - snap.load15m >= trendDelta && snap.load1m >= snap.load5m;
+    const falling = snap.load15m - snap.load1m >= trendDelta && snap.load1m <= snap.load5m;
+
+    if (snap.load1m >= cores && rising) {
+        return { label: '过载上升', tagType: 'error' };
+    }
+    if (snap.load1m >= cores) {
+        return { label: '排队拥堵', tagType: 'error' };
+    }
+    if (rising) {
+        return { label: '负载上升', tagType: 'warning' };
+    }
+    if (falling) {
+        return { label: '正在回落', tagType: 'info' };
+    }
+    return { label: '平稳', tagType: 'success' };
+});
 
 const getUsageToneClass = (percent: number): string => {
     if (percent >= DANGER_THRESHOLD) {
@@ -614,14 +685,77 @@ onBeforeUnmount(() => {
         </div>
 
         <div class="monitor-pane__body">
-            <!-- 5 张核心实时监控卡片 -->
+            <!-- 顶部综合压力摘要条 + 5 张核心实时监控卡片 -->
             <div class="monitor-cards">
+                <NTooltip
+                    v-if="serverPressure"
+                    placement="bottom"
+                    :delay="180"
+                    :style="{ maxWidth: '300px' }"
+                >
+                    <template #trigger>
+                        <div
+                            class="monitor-pressure"
+                            :class="getPressureToneClass(serverPressure.level)"
+                            tabindex="0"
+                            role="status"
+                            :aria-label="`服务器状态：${serverPressure.label}${serverPressure.bottleneckReason ? `，瓶颈 ${serverPressure.bottleneckReason}` : ''}`"
+                        >
+                            <div class="monitor-pressure__left">
+                                <Gauge class="monitor-pressure__icon" :size="13" :stroke-width="2" />
+                                <span class="monitor-pressure__level">{{ serverPressure.label }}</span>
+                                <span
+                                    v-if="serverPressure.bottleneckReason"
+                                    class="monitor-pressure__reason mono tabular-nums"
+                                >
+                                    · {{ serverPressure.bottleneckReason }}
+                                </span>
+                            </div>
+                            <span class="monitor-pressure__meta mono tabular-nums">
+                                {{ serverPressure.cpuCores }} 核 · 负载 {{ Math.round(serverPressure.load1mRatio * 100) }}%
+                            </span>
+                        </div>
+                    </template>
+                    <div class="pressure-tooltip">
+                        <div class="pressure-tooltip__head">
+                            <span class="pressure-tooltip__title">
+                                负载评估 · {{ serverPressure.hasPsi ? 'USE + PSI' : 'USE 模型' }}
+                            </span>
+                            <NTag
+                                size="tiny"
+                                :bordered="false"
+                                :type="getPressureTagType(serverPressure.level)"
+                            >
+                                {{ serverPressure.label }}
+                            </NTag>
+                        </div>
+                        <div class="pressure-tooltip__rows">
+                            <div
+                                v-for="factor in serverPressure.factors"
+                                :key="factor.key"
+                                class="pressure-tooltip__row"
+                            >
+                                <span class="pressure-tooltip__label">{{ factor.label }}</span>
+                                <span class="pressure-tooltip__val mono tabular-nums">
+                                    {{ factor.valueText }}
+                                </span>
+                            </div>
+                        </div>
+                    </div>
+                </NTooltip>
+
                 <!-- 1. CPU 使用率 -->
                 <article class="metric-card">
                     <div class="metric-card__head">
                         <div class="metric-card__label">
                             <Cpu :size="14" :stroke-width="1.9" />
                             <span>CPU 使用率</span>
+                            <span
+                                v-if="latestSnapshot"
+                                class="metric-card__chip mono tabular-nums"
+                            >
+                                {{ cpuCores }} 核
+                            </span>
                         </div>
                         <span
                             class="metric-card__value tabular-nums mono"
@@ -631,26 +765,86 @@ onBeforeUnmount(() => {
                         </span>
                     </div>
 
-                    <div class="load-grid tabular-nums mono">
-                        <div class="load-grid__cell">
-                            <span class="load-grid__key">1M</span>
-                            <span class="load-grid__val">
-                                {{ latestSnapshot ? latestSnapshot.load1m.toFixed(2) : '--' }}
-                            </span>
+                    <NTooltip
+                        placement="bottom"
+                        :delay="180"
+                        :style="{ maxWidth: '300px' }"
+                    >
+                        <template #trigger>
+                            <div
+                                class="load-grid tabular-nums mono"
+                                tabindex="0"
+                                aria-label="1 分钟、5 分钟、15 分钟平均负载，悬停查看解读说明"
+                            >
+                                <div class="load-grid__cell">
+                                    <span class="load-grid__key">1M</span>
+                                    <span
+                                        class="load-grid__val"
+                                        :class="latestSnapshot ? getLoadRatioToneClass(latestSnapshot.load1m, cpuCores) : ''"
+                                    >
+                                        {{ latestSnapshot ? latestSnapshot.load1m.toFixed(2) : '--' }}
+                                    </span>
+                                </div>
+                                <div class="load-grid__cell">
+                                    <span class="load-grid__key">5M</span>
+                                    <span
+                                        class="load-grid__val"
+                                        :class="latestSnapshot ? getLoadRatioToneClass(latestSnapshot.load5m, cpuCores) : ''"
+                                    >
+                                        {{ latestSnapshot ? latestSnapshot.load5m.toFixed(2) : '--' }}
+                                    </span>
+                                </div>
+                                <div class="load-grid__cell">
+                                    <span class="load-grid__key">15M</span>
+                                    <span
+                                        class="load-grid__val"
+                                        :class="latestSnapshot ? getLoadRatioToneClass(latestSnapshot.load15m, cpuCores) : ''"
+                                    >
+                                        {{ latestSnapshot ? latestSnapshot.load15m.toFixed(2) : '--' }}
+                                    </span>
+                                </div>
+                            </div>
+                        </template>
+                        <div class="pressure-tooltip">
+                            <div class="pressure-tooltip__head">
+                                <span class="pressure-tooltip__title">
+                                    系统负载（{{ latestSnapshot ? `${cpuCores} 核` : '--' }}）
+                                </span>
+                                <NTag
+                                    size="tiny"
+                                    :bordered="false"
+                                    :type="loadTrendBadge.tagType"
+                                >
+                                    {{ loadTrendBadge.label }}
+                                </NTag>
+                            </div>
+                            <div v-if="latestSnapshot" class="pressure-tooltip__rows">
+                                <div class="pressure-tooltip__row">
+                                    <span class="pressure-tooltip__label">1 分钟（1M）</span>
+                                    <span class="pressure-tooltip__val mono tabular-nums">
+                                        {{ latestSnapshot.load1m.toFixed(2) }}（{{ formatLoadPercent(latestSnapshot.load1m) }}%）
+                                    </span>
+                                </div>
+                                <div class="pressure-tooltip__row">
+                                    <span class="pressure-tooltip__label">5 分钟（5M）</span>
+                                    <span class="pressure-tooltip__val mono tabular-nums">
+                                        {{ latestSnapshot.load5m.toFixed(2) }}（{{ formatLoadPercent(latestSnapshot.load5m) }}%）
+                                    </span>
+                                </div>
+                                <div class="pressure-tooltip__row">
+                                    <span class="pressure-tooltip__label">15 分钟（15M）</span>
+                                    <span class="pressure-tooltip__val mono tabular-nums">
+                                        {{ latestSnapshot.load15m.toFixed(2) }}（{{ formatLoadPercent(latestSnapshot.load15m) }}%）
+                                    </span>
+                                </div>
+                            </div>
+                            <ul class="pressure-tooltip__tips">
+                                <li>超过核数（&gt;100%）说明任务开始排队</li>
+                                <li>1M &gt; 5M &gt; 15M 负载上升，反之正在回落</li>
+                                <li>CPU% 低但负载高，多半卡在磁盘 I/O</li>
+                            </ul>
                         </div>
-                        <div class="load-grid__cell">
-                            <span class="load-grid__key">5M</span>
-                            <span class="load-grid__val">
-                                {{ latestSnapshot ? latestSnapshot.load5m.toFixed(2) : '--' }}
-                            </span>
-                        </div>
-                        <div class="load-grid__cell">
-                            <span class="load-grid__key">15M</span>
-                            <span class="load-grid__val">
-                                {{ latestSnapshot ? latestSnapshot.load15m.toFixed(2) : '--' }}
-                            </span>
-                        </div>
-                    </div>
+                    </NTooltip>
 
                     <SparklineChart
                         :points="cpuHistory"
@@ -1162,6 +1356,149 @@ onBeforeUnmount(() => {
     overflow-y: auto;
 }
 
+.monitor-pressure {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 6px 10px;
+    border-radius: var(--radius-md);
+    background-color: var(--bg-card);
+    border: 1px solid var(--border-subtle);
+    font-size: 11.5px;
+    cursor: default;
+    flex-shrink: 0;
+    transition: border-color var(--transition-fast), background-color var(--transition-fast);
+}
+
+.monitor-pressure:focus-visible {
+    outline: 2px solid var(--accent-border);
+    outline-offset: -1px;
+}
+
+.monitor-pressure.is-online {
+    border-color: var(--border-subtle);
+}
+
+.monitor-pressure.is-warn {
+    background-color: var(--status-warn-soft);
+    border-color: var(--accent-border);
+}
+
+.monitor-pressure.is-danger {
+    background-color: var(--status-danger-soft);
+    border-color: var(--status-danger-border);
+}
+
+.monitor-pressure__left {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    min-width: 0;
+    overflow: hidden;
+}
+
+.monitor-pressure__icon {
+    flex-shrink: 0;
+}
+
+.monitor-pressure.is-online .monitor-pressure__icon,
+.monitor-pressure.is-online .monitor-pressure__level {
+    color: var(--status-online);
+}
+
+.monitor-pressure.is-warn .monitor-pressure__icon,
+.monitor-pressure.is-warn .monitor-pressure__level {
+    color: var(--status-warn);
+}
+
+.monitor-pressure.is-danger .monitor-pressure__icon,
+.monitor-pressure.is-danger .monitor-pressure__level {
+    color: var(--status-danger);
+}
+
+.monitor-pressure__level {
+    font-weight: 650;
+    white-space: nowrap;
+    flex-shrink: 0;
+}
+
+.monitor-pressure__reason {
+    color: var(--text-primary);
+    font-size: 11px;
+    font-weight: 500;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.monitor-pressure__meta {
+    color: var(--text-muted);
+    font-size: 10.5px;
+    white-space: nowrap;
+    flex-shrink: 0;
+}
+
+.pressure-tooltip {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    min-width: 224px;
+}
+
+.pressure-tooltip__head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding-bottom: 5px;
+    border-bottom: 1px solid color-mix(in srgb, currentColor 14%, transparent);
+}
+
+.pressure-tooltip__title {
+    font-size: 11.5px;
+    font-weight: 600;
+}
+
+.pressure-tooltip__rows {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.pressure-tooltip__row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    font-size: 11px;
+    line-height: 1.35;
+}
+
+.pressure-tooltip__label {
+    opacity: 0.72;
+    white-space: nowrap;
+    flex-shrink: 0;
+}
+
+.pressure-tooltip__val {
+    font-weight: 500;
+    text-align: right;
+    white-space: nowrap;
+}
+
+.pressure-tooltip__tips {
+    margin: 2px 0 0;
+    padding: 6px 0 0 14px;
+    border-top: 1px solid color-mix(in srgb, currentColor 14%, transparent);
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    font-size: 10.5px;
+    line-height: 1.4;
+    opacity: 0.82;
+}
+
 .metric-card {
     display: flex;
     flex-direction: column;
@@ -1189,6 +1526,18 @@ onBeforeUnmount(() => {
     color: var(--text-secondary);
     white-space: nowrap;
     flex-shrink: 0;
+}
+
+.metric-card__chip {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 5px;
+    border-radius: var(--radius-xs);
+    background-color: var(--bg-subtle);
+    color: var(--text-muted);
+    font-size: 10px;
+    font-weight: 600;
+    line-height: 1.3;
 }
 
 .metric-card__value {
@@ -1231,6 +1580,13 @@ onBeforeUnmount(() => {
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: 6px;
+    border-radius: var(--radius-xs);
+    cursor: default;
+}
+
+.load-grid:focus-visible {
+    outline: 2px solid var(--accent-border);
+    outline-offset: 2px;
 }
 
 .load-grid__cell {
@@ -1252,6 +1608,14 @@ onBeforeUnmount(() => {
 .load-grid__val {
     color: var(--text-primary);
     font-weight: 600;
+}
+
+.load-grid__val.is-warn {
+    color: var(--status-warn);
+}
+
+.load-grid__val.is-danger {
+    color: var(--status-danger);
 }
 
 .net-rate-grid {

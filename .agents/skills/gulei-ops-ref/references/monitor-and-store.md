@@ -9,10 +9,11 @@
 ## 免 Agent 实时状态采集
 
 - 监控复用当前工作区主机的 `SshPool` 连接，每次采样开启一个轻量 `exec` 通道执行合并单行命令，一次往返采集全部原始数据：
-    - `/proc/stat` 首行：与上一次采样计算差值，得出实时 CPU 使用率百分比；
+    - `/proc/stat` 首行：与上一次采样计算差值，得出实时 CPU 使用率百分比；同步通过 `nproc`（回退 `/proc/cpuinfo`）采集逻辑核数 `cpuCores`；
     - `/proc/loadavg`：解析 1M / 5M / 15M 系统负载；
     - `/proc/meminfo`：优先取 `MemTotal` 与 `MemAvailable`，旧内核缺失 `MemAvailable` 时自动回退为 `MemFree + Buffers + Cached`；
-    - `/proc/net/dev`：汇总物理网卡下行（RX）与上行（TX）累计字节并结合上次采样时间差算出总吞吐速率（B/s），默认排除 `lo` 与常见容器/虚拟网桥（`docker*`、`br-*`、`veth*`、`virbr*`、`cni*` 等）避免重复计费，若无物理网卡则自动回退汇总非 `lo` 接口；
+    - `/proc/net/dev`：汇总物理网卡下行（RX）与上行（TX）累计字节及错包/丢包计数并结合上次采样时间差算出总吞吐速率（B/s）与丢包率（`netErrorPerSec`），默认排除 `lo` 与常见容器/虚拟网桥（`docker*`、`br-*`、`veth*`、`virbr*`、`cni*` 等）避免重复计费，若无物理网卡则自动回退汇总非 `lo` 接口；
+    - `/proc/pressure/{cpu,memory,io}`：在支持 Linux PSI（4.20+）的主机上按需读取首行 `some avg10` 停顿占比（%），旧内核缺失时返回 `null` 不影响其他指标；
     - `df -P -B1 -x tmpfs -x devtmpfs -x squashfs -x overlay`（不兼容时回退 `df -P -k` 并换算字节）：按挂载点去重，并将 `/` 排序置顶；
     - `docker ps -a`（Tab 分隔格式化输出）：按运行状态优先级（运行中、重启中、已暂停等）与名称排序并统计运行数；未安装 Docker、无 daemon 权限或服务未运行时返回结构化可用性状态与提示，不影响其余系统指标采集。
 - 首次连接执行间隔 200ms 的快速双采样，使面板首帧即展示真实 CPU 使用率与网络收发速率，避免首帧全 0。
