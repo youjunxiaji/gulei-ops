@@ -73,7 +73,7 @@ npm run tauri build
 
 ## Frontend Conventions (Vue 3 / TypeScript)
 
-- 通用浮层、详情表、标签与超长文本悬浮提示（`NDrawer`、`NDescriptions`、`NTag`、`NEllipsis`、`NTooltip`、`NProgress` 等）按需引入 `naive-ui`，通过 `App.vue` 顶层 `NConfigProvider` 对接 `themeStore` 浅/暗色覆写；核心定制区（macOS 顶栏、分屏、`xterm.js` 终端、`uplot` 实时折线图）保持轻量原生实现。样式使用 `<style scoped>` 与 `src/styles/tokens.css` 语义变量，图标统一来自 `@lucide/vue`（不用 Emoji 当图标）。
+- 通用浮层、详情表、页签、标签与超长文本悬浮提示（`NTabs`、`NDrawer`、`NDescriptions`、`NTag`、`NEllipsis`、`NTooltip`、`NProgress` 等）按需引入 `naive-ui`，通过 `App.vue` 顶层 `NConfigProvider` 对接 `themeStore` 浅/暗色覆写；核心定制区（macOS 顶栏壳、分屏、`xterm.js` 终端、`uplot` 实时折线图）保持轻量原生实现。样式使用 `<style scoped>` 与 `src/styles/tokens.css` 语义变量，图标统一来自 `@lucide/vue`（不用 Emoji 当图标）。
 - 前端外观默认跟随系统（浅色 / 暗色自动切换，不提供手动切换入口），CSS 通过 `src/styles/tokens.css` 的 `@media (prefers-color-scheme: light)` 适配，终端、图表与 Naive UI 主题通过 `src/stores/themeStore.ts` 同步更新。
 - 跨模块数据结构与 IPC 枚举集中维护在 `src/types/ops.ts`，前端专用枚举维护在 `src/types/ui.ts`；凡已定义枚举的值一律用枚举类型，不写裸字符串或魔法数字。
 - 函数统一使用 `const` 箭头函数定义，不使用 `function` 声明或表达式；全部源码与配置文件统一 4 空格缩进。

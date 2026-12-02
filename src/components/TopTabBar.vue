@@ -1,41 +1,44 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue';
-import { PanelLeft, RefreshCw, SlidersHorizontal, X } from '@lucide/vue';
+import { computed } from 'vue';
+import { NTab, NTabs, NTooltip } from 'naive-ui';
+import { PanelLeft, RefreshCw, SlidersHorizontal } from '@lucide/vue';
 import { workspaceStore } from '../stores/workspaceStore';
-
-const tabsScrollRef = ref<HTMLElement | null>(null);
 
 const openWorkspaces = workspaceStore.openWorkspaces;
 const activeWorkspace = workspaceStore.activeWorkspace;
 const activeWorkspaceId = computed(() => workspaceStore.state.activeWorkspaceId);
 const sidebarCollapsed = computed(() => workspaceStore.state.sidebarCollapsed);
 
+const getWorkspaceHostTooltip = (hostAlias: string): string => {
+    const host = workspaceStore.getHostByAlias(hostAlias);
+    if (!host) {
+        return hostAlias;
+    }
+    const userPrefix = host.user ? `${host.user}@` : '';
+    const portSuffix = host.port && host.port !== 22 ? `:${host.port}` : '';
+    const endpoint = `${userPrefix}${host.hostname}${portSuffix}`;
+    if (host.alias === host.hostname) {
+        return endpoint;
+    }
+    return `${host.alias} · ${endpoint}`;
+};
+
 const handleToggleSidebar = (): void => {
     workspaceStore.toggleSidebar();
 };
 
-const handleSelectTab = (workspaceId: string): void => {
-    void workspaceStore.openWorkspace(workspaceId);
+const handleSelectTab = (workspaceId: string | number): void => {
+    void workspaceStore.openWorkspace(String(workspaceId));
 };
 
-const handleCloseTab = (workspaceId: string): void => {
-    workspaceStore.requestCloseWorkspaceTab(workspaceId);
+const handleCloseTab = (workspaceId: string | number): void => {
+    workspaceStore.requestCloseWorkspaceTab(String(workspaceId));
 };
 
 const handleTabAuxClick = (event: MouseEvent, workspaceId: string): void => {
     if (event.button === 1) {
         event.preventDefault();
         workspaceStore.requestCloseWorkspaceTab(workspaceId);
-    }
-};
-
-const handleTabWheel = (event: WheelEvent): void => {
-    const container = tabsScrollRef.value;
-    if (!container) {
-        return;
-    }
-    if (Math.abs(event.deltaY) > Math.abs(event.deltaX)) {
-        container.scrollLeft += event.deltaY;
     }
 };
 
@@ -72,39 +75,42 @@ const handleReconnectAll = (): void => {
             </button>
         </div>
 
-        <div
-            ref="tabsScrollRef"
-            class="topbar__tabs"
-            role="tablist"
-            aria-label="已打开的工作区标签"
-            @wheel.passive="handleTabWheel"
-        >
-            <div
-                v-for="ws in openWorkspaces"
-                :key="ws.id"
-                role="tab"
-                tabindex="0"
-                class="topbar__tab"
-                :class="{ 'is-active': ws.id === activeWorkspaceId }"
-                :aria-selected="ws.id === activeWorkspaceId"
-                :title="`${ws.name} (${ws.hostAlias})`"
-                @click="handleSelectTab(ws.id)"
-                @keydown.enter.prevent="handleSelectTab(ws.id)"
-                @keydown.space.prevent="handleSelectTab(ws.id)"
-                @auxclick="handleTabAuxClick($event, ws.id)"
-            >
-                <span class="topbar__tab-dot" aria-hidden="true" />
-                <span class="topbar__tab-name">{{ ws.name }}</span>
-                <span class="topbar__tab-host mono">{{ ws.hostAlias }}</span>
-                <button
-                    type="button"
-                    class="topbar__tab-close"
-                    :aria-label="`关闭工作区 ${ws.name}`"
-                    title="关闭标签页 (⌘W)"
-                    @click.stop="handleCloseTab(ws.id)"
+        <div class="topbar__tabs-area">
+            <div v-if="openWorkspaces.length > 0" class="topbar__tabs">
+                <NTabs
+                    class="topbar__naive-tabs"
+                    type="card"
+                    size="small"
+                    closable
+                    :value="activeWorkspaceId ?? undefined"
+                    @update:value="handleSelectTab"
+                    @close="handleCloseTab"
                 >
-                    <X :size="12" :stroke-width="2" />
-                </button>
+                    <NTab
+                        v-for="ws in openWorkspaces"
+                        :key="ws.id"
+                        :name="ws.id"
+                        tabindex="0"
+                        @auxclick="handleTabAuxClick($event, ws.id)"
+                        @keydown.enter.self.prevent="handleSelectTab(ws.id)"
+                        @keydown.space.self.prevent="handleSelectTab(ws.id)"
+                    >
+                        <NTooltip placement="bottom" :delay="350">
+                            <template #trigger>
+                                <span class="topbar__tab-label">
+                                    <span class="topbar__tab-dot" aria-hidden="true" />
+                                    <span class="topbar__tab-name">{{ ws.name }}</span>
+                                </span>
+                            </template>
+                            <div class="topbar__tooltip">
+                                <div class="topbar__tooltip-title">{{ ws.name }}</div>
+                                <div class="topbar__tooltip-host mono">
+                                    {{ getWorkspaceHostTooltip(ws.hostAlias) }}
+                                </div>
+                            </div>
+                        </NTooltip>
+                    </NTab>
+                </NTabs>
             </div>
 
             <!-- 标签栏尾部可拖拽空白区 -->
@@ -159,12 +165,23 @@ const handleReconnectAll = (): void => {
 }
 
 .topbar__left {
+    position: relative;
     display: flex;
     align-items: center;
-    padding-right: 8px;
-    margin-right: 4px;
-    border-right: 1px solid var(--border-subtle);
+    padding-right: 10px;
+    margin-right: 8px;
     flex-shrink: 0;
+}
+
+.topbar__left::after {
+    content: '';
+    position: absolute;
+    right: 0;
+    top: 50%;
+    width: 1px;
+    height: 16px;
+    transform: translateY(-50%);
+    background-color: var(--border-subtle);
 }
 
 .topbar__toggle-btn.is-collapsed {
@@ -172,55 +189,65 @@ const handleReconnectAll = (): void => {
     background-color: var(--accent-soft);
 }
 
-.topbar__tabs {
+.topbar__tabs-area {
     display: flex;
-    align-items: stretch;
+    align-items: flex-end;
     flex: 1 1 auto;
     min-width: 0;
     height: 100%;
-    overflow-x: auto;
-    overflow-y: hidden;
-    scrollbar-width: none;
 }
 
-.topbar__tabs::-webkit-scrollbar {
+.topbar__tabs {
+    flex: 0 1 auto;
+    min-width: 0;
+    max-width: 100%;
+    margin-bottom: -1px;
+}
+
+.topbar__naive-tabs {
+    width: auto;
+    max-width: 100%;
+}
+
+.topbar__naive-tabs :deep(.n-tabs-nav-scroll-content) {
+    min-width: 0;
+}
+
+.topbar__naive-tabs :deep(.n-tabs-pad),
+.topbar__naive-tabs :deep(.n-tabs-scroll-padding) {
     display: none;
 }
 
-.topbar__tab {
-    position: relative;
+.topbar__naive-tabs :deep(.n-tabs-tab) {
+    max-width: 200px;
+    user-select: none;
+}
+
+.topbar__naive-tabs :deep(.n-tabs-tab:not(.n-tabs-tab--active):hover) {
+    background-color: var(--bg-hover);
+}
+
+.topbar__naive-tabs :deep(.n-tabs-tab.n-tabs-tab--active) {
+    background-color: var(--bg-card);
+    border-bottom-color: var(--bg-card);
+}
+
+.topbar__naive-tabs :deep(.n-tabs-tab:focus-visible) {
+    outline: 2px solid var(--accent-border);
+    outline-offset: -2px;
+}
+
+.topbar__naive-tabs :deep(.n-tabs-tab__label) {
+    min-width: 0;
+    overflow: hidden;
+}
+
+.topbar__tab-label {
     display: inline-flex;
     align-items: center;
     gap: 7px;
-    height: 100%;
-    max-width: 220px;
-    min-width: 112px;
-    padding: 0 8px 0 12px;
-    color: var(--text-secondary);
-    border-right: 1px solid var(--border-subtle);
-    cursor: pointer;
-    flex-shrink: 0;
-    transition: background-color var(--transition-fast), color var(--transition-fast);
-}
-
-.topbar__tab:hover {
-    background-color: var(--bg-hover);
-    color: var(--text-primary);
-}
-
-.topbar__tab.is-active {
-    background-color: var(--bg-panel);
-    color: var(--text-primary);
-}
-
-.topbar__tab.is-active::after {
-    content: '';
-    position: absolute;
-    left: 0;
-    right: 0;
-    bottom: 0;
-    height: 2px;
-    background-color: var(--accent);
+    min-width: 0;
+    max-width: 100%;
 }
 
 .topbar__tab-dot {
@@ -233,63 +260,55 @@ const handleReconnectAll = (): void => {
 }
 
 .topbar__tab-name {
-    font-size: 12.5px;
-    font-weight: 500;
+    min-width: 0;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
 }
 
-.topbar__tab-host {
+.topbar__tooltip {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+.topbar__tooltip-title {
+    font-size: 12px;
+    font-weight: 600;
+    line-height: 1.35;
+}
+
+.topbar__tooltip-host {
     font-size: 11px;
-    color: var(--text-muted);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    max-width: 72px;
-}
-
-.topbar__tab.is-active .topbar__tab-host {
-    color: var(--text-secondary);
-}
-
-.topbar__tab-close {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 18px;
-    height: 18px;
-    margin-left: auto;
-    border-radius: var(--radius-xs);
-    color: var(--text-muted);
-    opacity: 0.72;
-    flex-shrink: 0;
-    transition: background-color var(--transition-fast), color var(--transition-fast), opacity var(--transition-fast);
-}
-
-.topbar__tab:hover .topbar__tab-close,
-.topbar__tab.is-active .topbar__tab-close {
-    opacity: 1;
-}
-
-.topbar__tab-close:hover {
-    background-color: var(--bg-hover-strong);
-    color: var(--text-primary);
+    opacity: 0.82;
+    line-height: 1.35;
 }
 
 .topbar__drag-spacer {
-    flex: 1 1 36px;
-    min-width: 24px;
+    flex: 1 0 36px;
+    min-width: 36px;
     height: 100%;
 }
 
 .topbar__actions {
+    position: relative;
     display: flex;
     align-items: center;
     gap: 4px;
-    padding-left: 8px;
-    border-left: 1px solid var(--border-subtle);
+    padding-left: 10px;
+    margin-left: 4px;
     flex-shrink: 0;
+}
+
+.topbar__actions::before {
+    content: '';
+    position: absolute;
+    left: 0;
+    top: 50%;
+    width: 1px;
+    height: 16px;
+    transform: translateY(-50%);
+    background-color: var(--border-subtle);
 }
 
 .topbar__action-btn {
