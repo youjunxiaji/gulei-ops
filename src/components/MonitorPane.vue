@@ -29,6 +29,7 @@ import {
     startMonitor,
     stopMonitor,
 } from '../services/tauriApi';
+import { windowStateStore } from '../stores/windowStateStore';
 import { workspaceStore } from '../stores/workspaceStore';
 import {
     ConnectionStatus,
@@ -100,6 +101,7 @@ const statusMessage = ref<string>('');
 const paused = ref<boolean>(false);
 const refreshing = ref<boolean>(false);
 const lastUpdatedMs = ref<number>(0);
+const resumedAtMs = ref<number>(0);
 const nowMs = ref<number>(Date.now());
 const latestSnapshot = ref<MonitorSnapshot | null>(null);
 
@@ -115,12 +117,27 @@ const submittingPassphrase = ref<boolean>(false);
 
 let activeMonitorId: string | null = null;
 let connectSequence = 0;
+let pauseSyncSequence = 0;
+let backendPaused = false;
 let staleTimer: ReturnType<typeof setInterval> | null = null;
 let isUnmounted = false;
 let suppressNextPassphraseWatch = false;
 
 const effectiveIntervalMs = computed<number>(
     () => props.panel.refreshIntervalMs || MonitorRefreshOption.Standard,
+);
+
+const isMonitorVisible = computed<boolean>(
+    () => props.isWorkspaceVisible && windowStateStore.isActive.value,
+);
+
+const shouldPauseBackend = computed<boolean>(() => paused.value || !isMonitorVisible.value);
+
+const shouldRunStaleTimer = computed<boolean>(
+    () =>
+        isMonitorVisible.value &&
+        status.value === ConnectionStatus.Connected &&
+        !paused.value,
 );
 
 const hostEndpoint = computed<string>(() => {
@@ -135,7 +152,8 @@ const isStale = computed<boolean>(() => {
         return false;
     }
     const staleThreshold = Math.max(effectiveIntervalMs.value * 3, 10000);
-    return nowMs.value - lastUpdatedMs.value > staleThreshold;
+    const referenceMs = Math.max(lastUpdatedMs.value, resumedAtMs.value);
+    return nowMs.value - referenceMs > staleThreshold;
 });
 
 const statusPill = computed<{ label: string; toneClass: string }>(() => {
@@ -332,9 +350,82 @@ const ingestSnapshot = (snapshot: MonitorSnapshot): void => {
     });
 };
 
+const stopStaleTimer = (): void => {
+    if (staleTimer) {
+        clearInterval(staleTimer);
+        staleTimer = null;
+    }
+};
+
+const syncStaleTimer = (): void => {
+    if (!shouldRunStaleTimer.value) {
+        stopStaleTimer();
+        return;
+    }
+    nowMs.value = Date.now();
+    if (!staleTimer) {
+        staleTimer = setInterval(() => {
+            nowMs.value = Date.now();
+        }, 1000);
+    }
+};
+
+const syncBackendPauseState = async (options?: {
+    revertUserPausedOnError?: boolean;
+    previousUserPaused?: boolean;
+    triggerRefreshIfAlreadyActive?: boolean;
+}): Promise<void> => {
+    const targetId = activeMonitorId;
+    const targetPaused = shouldPauseBackend.value;
+    if (!targetId) {
+        backendPaused = false;
+        return;
+    }
+
+    if (targetPaused === backendPaused) {
+        if (
+            !targetPaused &&
+            options?.triggerRefreshIfAlreadyActive &&
+            lastUpdatedMs.value > 0 &&
+            Date.now() - lastUpdatedMs.value >= effectiveIntervalMs.value
+        ) {
+            try {
+                await refreshMonitor(targetId);
+            } catch {
+                // 忽略恢复可见时的兜底刷新异常，等待周期轮询继续
+            }
+        }
+        return;
+    }
+
+    const seq = ++pauseSyncSequence;
+    const previousBackendPaused = backendPaused;
+    backendPaused = targetPaused;
+    if (!targetPaused) {
+        resumedAtMs.value = Date.now();
+        nowMs.value = resumedAtMs.value;
+    }
+
+    try {
+        // 后端解除暂停时会自动立即采集一帧，无需再额外发送 refresh_monitor
+        await setMonitorPaused(targetId, targetPaused);
+    } catch (error) {
+        if (seq === pauseSyncSequence && activeMonitorId === targetId) {
+            backendPaused = previousBackendPaused;
+        }
+        if (options?.revertUserPausedOnError && options.previousUserPaused !== undefined) {
+            paused.value = options.previousUserPaused;
+            const parsed = parseErrorPayload(error);
+            statusMessage.value = parsed.message;
+        }
+    }
+};
+
 const stopActiveMonitor = async (): Promise<void> => {
     const targetId = activeMonitorId;
     activeMonitorId = null;
+    backendPaused = false;
+    pauseSyncSequence += 1;
     if (!targetId) {
         return;
     }
@@ -377,6 +468,7 @@ const connect = async (explicitPassphrase?: string): Promise<void> => {
     statusMessage.value = '';
     passphraseError.value = '';
     paused.value = false;
+    resumedAtMs.value = Date.now();
 
     const cachedPassphrase = workspaceStore.getHostPassphrase(props.hostAlias);
     const passphraseToUse = explicitPassphrase !== undefined ? explicitPassphrase : cachedPassphrase;
@@ -391,9 +483,11 @@ const connect = async (explicitPassphrase?: string): Promise<void> => {
         switch (event.event) {
             case MonitorEventType.Connected:
                 activeMonitorId = event.data.monitorId;
+                backendPaused = false;
                 status.value = ConnectionStatus.Connected;
                 statusMessage.value = '';
                 passphraseError.value = '';
+                void syncBackendPauseState();
                 break;
             case MonitorEventType.Snapshot:
                 if (status.value !== ConnectionStatus.Connected) {
@@ -408,6 +502,7 @@ const connect = async (explicitPassphrase?: string): Promise<void> => {
                 const matchedCode = matchErrorCode(event.data.code);
                 if (matchedCode === ErrorCode.PassphraseRequired) {
                     activeMonitorId = null;
+                    backendPaused = false;
                     void handlePassphraseRejection(event.data.message, usedPassphrase);
                 } else {
                     status.value = ConnectionStatus.Error;
@@ -417,6 +512,7 @@ const connect = async (explicitPassphrase?: string): Promise<void> => {
             }
             case MonitorEventType.Stopped:
                 activeMonitorId = null;
+                backendPaused = false;
                 refreshing.value = false;
                 status.value = ConnectionStatus.Disconnected;
                 statusMessage.value = event.data.reason || '监控采集已停止';
@@ -441,6 +537,8 @@ const connect = async (explicitPassphrase?: string): Promise<void> => {
         }
         if (!activeMonitorId && returnedId) {
             activeMonitorId = returnedId;
+            backendPaused = false;
+            void syncBackendPauseState();
         }
         if (status.value === ConnectionStatus.Connecting && activeMonitorId) {
             status.value = ConnectionStatus.Connected;
@@ -477,15 +575,12 @@ const handleTogglePause = async (): Promise<void> => {
     if (!activeMonitorId) {
         return;
     }
-    const nextPaused = !paused.value;
-    paused.value = nextPaused;
-    try {
-        await setMonitorPaused(activeMonitorId, nextPaused);
-    } catch (error) {
-        paused.value = !nextPaused;
-        const parsed = parseErrorPayload(error);
-        statusMessage.value = parsed.message;
-    }
+    const previousUserPaused = paused.value;
+    paused.value = !previousUserPaused;
+    await syncBackendPauseState({
+        revertUserPausedOnError: true,
+        previousUserPaused,
+    });
 };
 
 const handleManualRefresh = async (): Promise<void> => {
@@ -593,20 +688,27 @@ watch(
     },
 );
 
+watch(shouldRunStaleTimer, () => {
+    syncStaleTimer();
+});
+
+watch(isMonitorVisible, (visible: boolean) => {
+    if (visible && !paused.value) {
+        resumedAtMs.value = Date.now();
+        nowMs.value = resumedAtMs.value;
+    }
+    void syncBackendPauseState({ triggerRefreshIfAlreadyActive: visible });
+});
+
 onMounted(() => {
-    staleTimer = setInterval(() => {
-        nowMs.value = Date.now();
-    }, 1000);
+    syncStaleTimer();
     void connect();
 });
 
 onBeforeUnmount(() => {
     isUnmounted = true;
     connectSequence += 1;
-    if (staleTimer) {
-        clearInterval(staleTimer);
-        staleTimer = null;
-    }
+    stopStaleTimer();
     void stopActiveMonitor();
 });
 </script>
@@ -674,7 +776,7 @@ onBeforeUnmount(() => {
                 <span class="monitor-pill" :class="statusPill.toneClass">
                     <span
                         class="monitor-pill__dot"
-                        :class="{ 'ops-pulse': statusPill.toneClass === 'is-online' || status === ConnectionStatus.Connecting }"
+                        :class="{ 'ops-pulse': status === ConnectionStatus.Connecting }"
                     />
                     <span>{{ statusPill.label }}</span>
                 </span>

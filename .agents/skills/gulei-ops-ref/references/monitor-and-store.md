@@ -18,7 +18,7 @@
     - `docker ps -a`（Tab 分隔格式化输出）：按运行状态优先级（运行中、重启中、已暂停等）与名称排序并统计运行数；未安装 Docker、无 daemon 权限或服务未运行时返回结构化可用性状态与提示，不影响其余系统指标采集。
 - 首次连接执行间隔 200ms 的快速双采样，使面板首帧即展示真实 CPU 使用率与网络收发速率，避免首帧全 0。
 - `MonitorSnapshot` 对 `load1m`、`load5m`、`load15m` 显式标注 `#[serde(rename = "...")]`，避免 serde 对下划线加数字的默认转换与前端类型不一致。
-- 通过命令通道支持 `refresh_monitor`（立即采样）、`set_monitor_paused`（暂停/恢复）与 `stop_monitor`（立即中止 Tokio 任务并释放 SSH 连接引用）。
+- 通过命令通道支持 `refresh_monitor`（立即采样）、`set_monitor_paused`（暂停/恢复）与 `stop_monitor`（立即中止 Tokio 任务并释放 SSH 连接引用）；前端在工作区不可见或主窗口失焦时通过 `set_monitor_paused` 自动暂停后端轮询，恢复可见且未手动暂停时解除暂停并由后端立即采样一帧。
 - 仅在前端保留最近 48 个点（可视窗口固定 44 个采样间隔，默认 2s 间隔约 88s 窗口，其余点数用于左右边缘平滑滚动缓冲）的滚动内存序列，不写任何历史时序数据库。
 - Docker 容器详情采用按需只读采集（`inspect_docker_container`）：校验容器标识并经单引号安全转义后，在复用 SSH 连接上单次往返执行 `docker inspect`（运行中容器追加 `docker stats --no-stream`），解析基础配置、健康检查、端口映射、数据卷挂载、网络与实时资源占用，不拖慢定时轮询。
 

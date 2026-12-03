@@ -24,6 +24,7 @@ import {
     writeTerminal,
 } from '../services/tauriApi';
 import { getTerminalTheme, themeStore } from '../stores/themeStore';
+import { windowStateStore } from '../stores/windowStateStore';
 import { workspaceStore } from '../stores/workspaceStore';
 import { ConnectionStatus, ErrorCode, PanelConfig, TerminalEvent } from '../types/ops';
 import { AppTheme, TerminalEventType } from '../types/ui';
@@ -75,6 +76,7 @@ let lastSentRows = 0;
 let isUnmounted = false;
 let suppressNextPassphraseWatch = false;
 let pendingThemeRefresh = false;
+let webglUnsupported = false;
 
 const statusLabel = computed<string>(() => {
     switch (status.value) {
@@ -110,6 +112,14 @@ const statusDotClass = computed<string>(() => {
 
 const showReconnectBanner = computed<boolean>(
     () => status.value === ConnectionStatus.Error || status.value === ConnectionStatus.Disconnected,
+);
+
+const shouldCursorBlink = computed<boolean>(
+    () => props.isWorkspaceVisible && props.isFocused && windowStateStore.isActive.value,
+);
+
+const isTerminalRenderActive = computed<boolean>(
+    () => props.isWorkspaceVisible && windowStateStore.isActive.value,
 );
 
 const syncTerminalSize = (force = false): void => {
@@ -320,6 +330,61 @@ const handlePanePointerDown = (): void => {
     emit('focus');
 };
 
+const attachWebglRenderer = (): boolean => {
+    if (!terminal || webglAddon || webglUnsupported || !props.isWorkspaceVisible) {
+        return false;
+    }
+    try {
+        const gl = new WebglAddon();
+        gl.onContextLoss(() => {
+            if (webglAddon !== gl) {
+                return;
+            }
+            webglUnsupported = true;
+            detachWebglRenderer();
+        });
+        terminal.loadAddon(gl);
+        webglAddon = gl;
+        return true;
+    } catch {
+        webglUnsupported = true;
+        webglAddon = null;
+        return false;
+    }
+};
+
+const detachWebglRenderer = (): void => {
+    const activeAddon = webglAddon;
+    if (!activeAddon) {
+        return;
+    }
+    const existingCanvases = stageRef.value
+        ? Array.from(stageRef.value.querySelectorAll('canvas'))
+        : [];
+    webglAddon = null;
+
+    try {
+        activeAddon.dispose();
+    } catch {
+        // 忽略终端已销毁时的重复释放异常
+    }
+
+    // 显式释放已脱离 DOM 的 WebGL2 上下文与像素缓冲，确保 WKWebView 立即归还上下文槽位与显存
+    existingCanvases.forEach((canvas: HTMLCanvasElement) => {
+        if (canvas.isConnected) {
+            return;
+        }
+        try {
+            const glContext = canvas.getContext('webgl2');
+            glContext?.getExtension('WEBGL_lose_context')?.loseContext();
+        } catch {
+            // 忽略非 WebGL 画布或已失效上下文的清理异常
+        }
+        canvas.width = 0;
+        canvas.height = 0;
+    });
+};
+
 const initTerminal = (): void => {
     const container = stageRef.value;
     if (!container) {
@@ -327,7 +392,7 @@ const initTerminal = (): void => {
     }
 
     const term = new XTerm({
-        cursorBlink: true,
+        cursorBlink: shouldCursorBlink.value,
         cursorStyle: 'bar',
         fontFamily: TERMINAL_FONT_FAMILY,
         fontSize: 13,
@@ -343,18 +408,6 @@ const initTerminal = (): void => {
     term.loadAddon(fit);
     term.loadAddon(links);
     term.open(container);
-
-    try {
-        const gl = new WebglAddon();
-        gl.onContextLoss(() => {
-            gl.dispose();
-            webglAddon = null;
-        });
-        term.loadAddon(gl);
-        webglAddon = gl;
-    } catch {
-        webglAddon = null;
-    }
 
     // 处理 macOS 常用快捷键与全局应用快捷键穿透
     term.attachCustomKeyEventHandler((event: KeyboardEvent): boolean => {
@@ -403,6 +456,7 @@ const initTerminal = (): void => {
 
     terminal = term;
     fitAddon = fit;
+    attachWebglRenderer();
 
     resizeObserver = new ResizeObserver(() => {
         scheduleFitSync();
@@ -425,7 +479,7 @@ const applyTerminalTheme = (nextTheme: AppTheme): void => {
         return;
     }
     terminal.options.theme = getTerminalTheme(nextTheme);
-    if (props.isWorkspaceVisible) {
+    if (isTerminalRenderActive.value) {
         refreshTerminalDisplay();
         pendingThemeRefresh = false;
     } else {
@@ -440,6 +494,26 @@ watch(
         applyTerminalTheme(nextTheme);
     },
 );
+
+// 仅在终端面板可见、处于聚焦状态且主窗口活跃时启用光标闪烁，避免后台唤醒 GPU 重绘
+watch(shouldCursorBlink, (enabled: boolean) => {
+    if (terminal && terminal.options.cursorBlink !== enabled) {
+        terminal.options.cursorBlink = enabled;
+    }
+});
+
+watch(isTerminalRenderActive, (active: boolean) => {
+    if (!active || !pendingThemeRefresh) {
+        return;
+    }
+    requestAnimationFrame(() => {
+        if (!isTerminalRenderActive.value || !pendingThemeRefresh) {
+            return;
+        }
+        refreshTerminalDisplay();
+        pendingThemeRefresh = false;
+    });
+});
 
 // 监听同主机密码更新，自动解锁同工作区其他等待密码的面板
 watch(
@@ -462,16 +536,30 @@ watch(
     () => props.isWorkspaceVisible,
     async (visible: boolean) => {
         if (!visible) {
+            if (terminal?.textarea && document.activeElement === terminal.textarea) {
+                terminal.blur();
+            }
+            detachWebglRenderer();
             return;
         }
         await nextTick();
         requestAnimationFrame(() => {
-            if (pendingThemeRefresh) {
-                refreshTerminalDisplay();
+            if (isUnmounted || !props.isWorkspaceVisible) {
+                return;
+            }
+            const freshlyAttachedWebgl = attachWebglRenderer();
+            if (pendingThemeRefresh && isTerminalRenderActive.value) {
+                if (!freshlyAttachedWebgl) {
+                    refreshTerminalDisplay();
+                }
                 pendingThemeRefresh = false;
             }
             syncTerminalSize(false);
-            if (props.isFocused && status.value === ConnectionStatus.Connected) {
+            if (
+                props.isFocused &&
+                windowStateStore.isActive.value &&
+                status.value === ConnectionStatus.Connected
+            ) {
                 terminal?.focus();
             }
         });
@@ -551,10 +639,7 @@ onBeforeUnmount(() => {
         resizeObserver = null;
     }
     void closeActiveSession();
-    if (webglAddon) {
-        webglAddon.dispose();
-        webglAddon = null;
-    }
+    detachWebglRenderer();
     if (terminal) {
         terminal.dispose();
         terminal = null;

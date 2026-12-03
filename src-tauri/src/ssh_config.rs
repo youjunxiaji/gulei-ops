@@ -59,14 +59,12 @@ impl PartialHostConfig {
                     }
                 }
             }
-            "identitiesonly" => {
-                if self.identities_only.is_none() {
-                    let cleaned = strip_quotes(value);
-                    match cleaned.to_ascii_lowercase().as_str() {
-                        "yes" | "true" => self.identities_only = Some(true),
-                        "no" | "false" => self.identities_only = Some(false),
-                        _ => {}
-                    }
+            "identitiesonly" if self.identities_only.is_none() => {
+                let cleaned = strip_quotes(value);
+                match cleaned.to_ascii_lowercase().as_str() {
+                    "yes" | "true" => self.identities_only = Some(true),
+                    "no" | "false" => self.identities_only = Some(false),
+                    _ => {}
                 }
             }
             _ => {}

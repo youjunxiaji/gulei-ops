@@ -21,6 +21,7 @@ import TopTabBar from './components/TopTabBar.vue';
 import WorkspaceModal from './components/WorkspaceModal.vue';
 import { registerCloseGuard } from './services/tauriApi';
 import { getNaiveTheme, getNaiveThemeOverrides, themeStore } from './stores/themeStore';
+import { windowStateStore } from './stores/windowStateStore';
 import { workspaceStore } from './stores/workspaceStore';
 import { CloseRequestEvent, CloseRequestKind } from './types/ops';
 import { ToastTone } from './types/ui';
@@ -158,6 +159,7 @@ const initCloseGuard = (): void => {
 
 onMounted(() => {
     themeStore.init();
+    windowStateStore.init();
     void workspaceStore.init();
     initCloseGuard();
     window.addEventListener('keydown', handleGlobalKeyDown);

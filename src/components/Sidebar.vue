@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import {
     Copy,
     GripVertical,
@@ -16,6 +16,7 @@ import {
     SIDEBAR_MIN_WIDTH,
     workspaceStore,
 } from '../stores/workspaceStore';
+import { windowStateStore } from '../stores/windowStateStore';
 import { WorkspaceConfig } from '../types/ops';
 import { formatRelativeTime } from '../utils/format';
 import { usePointerReorder } from '../utils/usePointerReorder';
@@ -183,20 +184,43 @@ const handleWindowResize = (): void => {
     workspaceStore.setSidebarWidth(sidebarWidth.value, false);
 };
 
+const isRelativeClockActive = computed<boolean>(
+    () => windowStateStore.isActive.value && !collapsed.value,
+);
+
+const stopRelativeTimer = (): void => {
+    if (relativeTimer) {
+        clearInterval(relativeTimer);
+        relativeTimer = null;
+    }
+};
+
+const syncRelativeTimer = (): void => {
+    if (!isRelativeClockActive.value) {
+        stopRelativeTimer();
+        return;
+    }
+    nowTick.value = Date.now();
+    if (!relativeTimer) {
+        relativeTimer = setInterval(() => {
+            nowTick.value = Date.now();
+        }, 30000);
+    }
+};
+
+watch(isRelativeClockActive, () => {
+    syncRelativeTimer();
+});
+
 onMounted(() => {
-    relativeTimer = setInterval(() => {
-        nowTick.value = Date.now();
-    }, 30000);
+    syncRelativeTimer();
     window.addEventListener('resize', handleWindowResize);
 });
 
 onBeforeUnmount(() => {
     stopSidebarResize(false);
     window.removeEventListener('resize', handleWindowResize);
-    if (relativeTimer) {
-        clearInterval(relativeTimer);
-        relativeTimer = null;
-    }
+    stopRelativeTimer();
     if (refreshSpinTimer) {
         clearTimeout(refreshSpinTimer);
         refreshSpinTimer = null;

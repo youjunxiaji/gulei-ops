@@ -3,6 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import uPlot from 'uplot';
 import 'uplot/dist/uPlot.min.css';
 import { themeStore } from '../stores/themeStore';
+import { windowStateStore } from '../stores/windowStateStore';
 import { MonitorRefreshOption, SparklinePoint } from '../types/ui';
 import { formatClockTime } from '../utils/format';
 
@@ -45,10 +46,23 @@ const props = withDefaults(defineProps<Props>(), {
 
 interface ChartPalette {
     accent: string;
+    accentGlow: string;
     secondaryAccent: string;
+    secondaryAccentGlow: string;
     danger: string;
+    dangerGlow: string;
     grid: string;
     cardBg: string;
+}
+
+interface GradientCacheEntry {
+    ctx: CanvasRenderingContext2D;
+    top: number;
+    bottom: number;
+    color: string;
+    topAlpha: number;
+    bottomAlpha: number;
+    gradient: CanvasGradient;
 }
 
 interface HoveredInfo {
@@ -65,7 +79,9 @@ const PAD_TOP = 6;
 const PAD_RIGHT = 6;
 const PAD_BOTTOM = 4;
 const PAD_LEFT = 4;
-const MAX_FRAME_DELTA_MS = 50;
+// 将平滑滚动限制在约 15fps，兼顾走势顺滑与低 GPU 负载
+const TARGET_FRAME_INTERVAL_MS = 66;
+const MAX_FRAME_DELTA_MS = 200;
 const LINE_WIDTH_CSS = 1.75;
 const SECONDARY_LINE_WIDTH_CSS = 1.6;
 const HOVER_SNAP_MAX_PX = 36;
@@ -81,9 +97,11 @@ let resizeObserver: ResizeObserver | null = null;
 let reducedMotionQuery: MediaQueryList | null = null;
 let prefersReducedMotion = false;
 let isHovering = false;
-let isDocumentHidden = typeof document !== 'undefined' ? document.hidden : false;
 let rafId: number | null = null;
+let frameTimerId: ReturnType<typeof setTimeout> | null = null;
 let lastFramePerfMs = 0;
+let primaryGradientCache: GradientCacheEntry | null = null;
+let secondaryGradientCache: GradientCacheEntry | null = null;
 
 let plotWidth = 280;
 let displayEndMs = 0;
@@ -94,11 +112,18 @@ let normalizedPoints: SparklinePoint[] = [];
 
 const palette: ChartPalette = {
     accent: '#F59E0B',
+    accentGlow: 'rgba(245, 158, 11, 0.22)',
     secondaryAccent: '#38BDF8',
+    secondaryAccentGlow: 'rgba(56, 189, 248, 0.22)',
     danger: '#EF4444',
+    dangerGlow: 'rgba(239, 68, 68, 0.22)',
     grid: 'rgba(148, 163, 184, 0.14)',
     cardBg: '#182030',
 };
+
+const isChartRenderActive = computed<boolean>(
+    () => props.isVisible && windowStateStore.isActive.value,
+);
 
 const hasSecondary = computed<boolean>(() => props.secondaryPoints !== undefined);
 
@@ -201,13 +226,53 @@ const refreshPalette = (): void => {
     }
     const styles = getComputedStyle(document.documentElement);
     palette.accent = resolveCssColor(props.accentColor, styles, '#F59E0B');
+    palette.accentGlow = withAlpha(palette.accent, 0.22);
     palette.secondaryAccent = resolveCssColor(props.secondaryAccentColor, styles, '#38BDF8');
+    palette.secondaryAccentGlow = withAlpha(palette.secondaryAccent, 0.22);
     palette.danger = resolveCssColor('var(--status-danger)', styles, '#EF4444');
+    palette.dangerGlow = withAlpha(palette.danger, 0.22);
     palette.grid = resolveCssColor('var(--chart-grid)', styles, 'rgba(148, 163, 184, 0.14)');
     palette.cardBg = resolveCssColor('var(--bg-card)', styles, '#182030');
 };
 
 const getActiveStrokeColor = (): string => (isDanger.value ? palette.danger : palette.accent);
+
+const getActiveGlowColor = (): string =>
+    isDanger.value ? palette.dangerGlow : palette.accentGlow;
+
+const getOrCreateVerticalGradient = (
+    current: GradientCacheEntry | null,
+    ctx: CanvasRenderingContext2D,
+    top: number,
+    bottom: number,
+    color: string,
+    topAlpha: number,
+    bottomAlpha: number,
+): GradientCacheEntry => {
+    if (
+        current &&
+        current.ctx === ctx &&
+        current.top === top &&
+        current.bottom === bottom &&
+        current.color === color &&
+        current.topAlpha === topAlpha &&
+        current.bottomAlpha === bottomAlpha
+    ) {
+        return current;
+    }
+    const gradient = ctx.createLinearGradient(0, top, 0, bottom);
+    gradient.addColorStop(0, withAlpha(color, topAlpha));
+    gradient.addColorStop(1, withAlpha(color, bottomAlpha));
+    return {
+        ctx,
+        top,
+        bottom,
+        color,
+        topAlpha,
+        bottomAlpha,
+        gradient,
+    };
+};
 
 // 使用与 uPlot.paths.spline 一致的 Fritsch-Carlson 单调三次插值求视窗右端点的值，保证末端亮点紧贴曲线
 const interpolateMonotoneValue = (xs: number[], ys: number[], targetX: number): number | null => {
@@ -290,6 +355,10 @@ const applyXScale = (): void => {
 };
 
 const stopAnimationLoop = (): void => {
+    if (frameTimerId !== null) {
+        clearTimeout(frameTimerId);
+        frameTimerId = null;
+    }
     if (rafId !== null) {
         cancelAnimationFrame(rafId);
         rafId = null;
@@ -299,11 +368,28 @@ const stopAnimationLoop = (): void => {
 
 const canAnimate = (): boolean =>
     Boolean(chart) &&
-    props.isVisible &&
+    isChartRenderActive.value &&
     !isHovering &&
-    !isDocumentHidden &&
     !prefersReducedMotion &&
     normalizedPoints.length >= 2;
+
+const scheduleNextScrollFrame = (delayMs: number): void => {
+    if (frameTimerId !== null || rafId !== null) {
+        return;
+    }
+    if (delayMs <= 0) {
+        rafId = requestAnimationFrame(stepScrollFrame);
+        return;
+    }
+    frameTimerId = setTimeout(() => {
+        frameTimerId = null;
+        if (!canAnimate()) {
+            lastFramePerfMs = 0;
+            return;
+        }
+        rafId = requestAnimationFrame(stepScrollFrame);
+    }, delayMs);
+};
 
 const stepScrollFrame = (nowPerfMs: number): void => {
     rafId = null;
@@ -326,7 +412,7 @@ const stepScrollFrame = (nowPerfMs: number): void => {
     const dt =
         lastFramePerfMs > 0
             ? Math.min(MAX_FRAME_DELTA_MS, Math.max(0, nowPerfMs - lastFramePerfMs))
-            : 16.67;
+            : TARGET_FRAME_INTERVAL_MS;
     lastFramePerfMs = nowPerfMs;
 
     const interval = Math.max(250, props.sampleIntervalMs);
@@ -344,7 +430,7 @@ const stepScrollFrame = (nowPerfMs: number): void => {
     applyXScale();
 
     if (latestTs - displayEndMs > 0.5) {
-        rafId = requestAnimationFrame(stepScrollFrame);
+        scheduleNextScrollFrame(TARGET_FRAME_INTERVAL_MS);
     } else {
         displayEndMs = latestTs;
         applyXScale();
@@ -362,9 +448,9 @@ const scheduleAnimationIfNeeded = (): void => {
         stopAnimationLoop();
         return;
     }
-    if (rafId === null) {
-        lastFramePerfMs = 0;
-        rafId = requestAnimationFrame(stepScrollFrame);
+    if (rafId === null && frameTimerId === null) {
+        lastFramePerfMs = performance.now();
+        scheduleNextScrollFrame(TARGET_FRAME_INTERVAL_MS);
     }
 };
 
@@ -409,10 +495,14 @@ const buildAlignedData = (): uPlot.AlignedData =>
 const buildEmptyData = (): uPlot.AlignedData =>
     hasSecondary.value ? [[], [], []] : [[], []];
 
-const syncChartData = (points: SparklinePoint[], secondary?: SparklinePoint[]): void => {
+const syncChartData = (
+    points: SparklinePoint[],
+    secondary?: SparklinePoint[],
+    snapToLatest = false,
+): void => {
     rebuildNormalizedData(points, secondary);
 
-    if (!chart || !props.isVisible) {
+    if (!chart || !isChartRenderActive.value) {
         return;
     }
 
@@ -432,7 +522,7 @@ const syncChartData = (points: SparklinePoint[], secondary?: SparklinePoint[]): 
             ? normalizedPoints[normalizedPoints.length - 2].timestampMs
             : latestTs;
 
-    if (normalizedPoints.length === 1 || prefersReducedMotion) {
+    if (snapToLatest || normalizedPoints.length === 1 || prefersReducedMotion) {
         displayEndMs = latestTs;
     } else if (displayEndMs <= 0 || displayEndMs > latestTs) {
         // 首次有 2 个点或切换主机后重置，从倒数第二个点开始平滑滑向最新点
@@ -485,6 +575,7 @@ const drawSeriesEndpointDot = (
     values: number[],
     targetXSec: number,
     color: string,
+    glowColor: string,
 ): void => {
     const interpVal = interpolateMonotoneValue(dataTimestampsSec, values, targetXSec);
     if (interpVal === null) {
@@ -503,7 +594,7 @@ const drawSeriesEndpointDot = (
     ctx.save();
     ctx.beginPath();
     ctx.arc(cx, cy, 4.6 * dpr, 0, Math.PI * 2);
-    ctx.fillStyle = withAlpha(color, 0.22);
+    ctx.fillStyle = glowColor;
     ctx.fill();
 
     ctx.beginPath();
@@ -525,9 +616,15 @@ const drawLiveEndpoint = (u: uPlot): void => {
 
     const targetXSec = Math.min(displayEndMs / 1000, dataTimestampsSec[dataTimestampsSec.length - 1]);
     if (hasSecondary.value && secondaryValues.length === dataTimestampsSec.length) {
-        drawSeriesEndpointDot(u, secondaryValues, targetXSec, palette.secondaryAccent);
+        drawSeriesEndpointDot(
+            u,
+            secondaryValues,
+            targetXSec,
+            palette.secondaryAccent,
+            palette.secondaryAccentGlow,
+        );
     }
-    drawSeriesEndpointDot(u, dataValues, targetXSec, getActiveStrokeColor());
+    drawSeriesEndpointDot(u, dataValues, targetXSec, getActiveStrokeColor(), getActiveGlowColor());
 };
 
 const buildChartOptions = (width: number, height: number): uPlot.Options => {
@@ -634,10 +731,17 @@ const buildChartOptions = (width: number, height: number): uPlot.Options => {
                     const color = getActiveStrokeColor();
                     const top = u.bbox.top;
                     const bottom = u.bbox.top + Math.max(1, u.bbox.height);
-                    const grad = u.ctx.createLinearGradient(0, top, 0, bottom);
-                    grad.addColorStop(0, withAlpha(color, hasSecondary.value ? 0.22 : 0.28));
-                    grad.addColorStop(1, withAlpha(color, 0.01));
-                    return grad;
+                    const topAlpha = hasSecondary.value ? 0.22 : 0.28;
+                    primaryGradientCache = getOrCreateVerticalGradient(
+                        primaryGradientCache,
+                        u.ctx,
+                        top,
+                        bottom,
+                        color,
+                        topAlpha,
+                        0.01,
+                    );
+                    return primaryGradientCache.gradient;
                 },
             },
             ...(hasSecondary.value
@@ -653,10 +757,16 @@ const buildChartOptions = (width: number, height: number): uPlot.Options => {
                               const color = palette.secondaryAccent;
                               const top = u.bbox.top;
                               const bottom = u.bbox.top + Math.max(1, u.bbox.height);
-                              const grad = u.ctx.createLinearGradient(0, top, 0, bottom);
-                              grad.addColorStop(0, withAlpha(color, 0.12));
-                              grad.addColorStop(1, withAlpha(color, 0));
-                              return grad;
+                              secondaryGradientCache = getOrCreateVerticalGradient(
+                                  secondaryGradientCache,
+                                  u.ctx,
+                                  top,
+                                  bottom,
+                                  color,
+                                  0.12,
+                                  0,
+                              );
+                              return secondaryGradientCache.gradient;
                           },
                       },
                   ]
@@ -706,7 +816,7 @@ const buildChartOptions = (width: number, height: number): uPlot.Options => {
 
 const syncPlotSize = (): void => {
     const el = containerRef.value;
-    if (!el || !chart) {
+    if (!el || !chart || !isChartRenderActive.value) {
         return;
     }
     const measured = Math.floor(el.clientWidth);
@@ -734,25 +844,18 @@ const handleMouseLeave = (): void => {
     hoveredInfo.value = null;
     if (chart) {
         chart.setCursor({ left: -10, top: -10 }, false);
-        chart.redraw(false);
+        if (isChartRenderActive.value) {
+            chart.redraw(false);
+        }
     }
     scheduleAnimationIfNeeded();
-};
-
-const handleVisibilityChange = (): void => {
-    isDocumentHidden = document.hidden;
-    if (isDocumentHidden) {
-        stopAnimationLoop();
-    } else {
-        scheduleAnimationIfNeeded();
-    }
 };
 
 const handleReducedMotionChange = (event: MediaQueryListEvent): void => {
     prefersReducedMotion = event.matches;
     if (prefersReducedMotion) {
         stopAnimationLoop();
-        if (normalizedPoints.length > 0) {
+        if (normalizedPoints.length > 0 && isChartRenderActive.value) {
             displayEndMs = normalizedPoints[normalizedPoints.length - 1].timestampMs;
             applyXScale();
         }
@@ -778,7 +881,7 @@ watch(
 watch(
     () => props.sampleIntervalMs,
     () => {
-        if (displayEndMs > 0) {
+        if (displayEndMs > 0 && isChartRenderActive.value) {
             applyXScale();
             scheduleAnimationIfNeeded();
         }
@@ -797,19 +900,19 @@ watch(
     },
 );
 
-watch(
-    () => props.isVisible,
-    async (visible) => {
-        if (!visible) {
-            stopAnimationLoop();
-            return;
-        }
-        await nextTick();
-        refreshPalette();
-        syncPlotSize();
-        syncChartData(props.points, props.secondaryPoints);
-    },
-);
+watch(isChartRenderActive, async (active: boolean) => {
+    if (!active) {
+        stopAnimationLoop();
+        return;
+    }
+    await nextTick();
+    if (!isChartRenderActive.value) {
+        return;
+    }
+    refreshPalette();
+    syncPlotSize();
+    syncChartData(props.points, props.secondaryPoints, true);
+});
 
 watch(
     () =>
@@ -820,7 +923,13 @@ watch(
             isDanger.value,
         ] as const,
     () => {
+        if (!isChartRenderActive.value) {
+            return;
+        }
         requestAnimationFrame(() => {
+            if (!isChartRenderActive.value) {
+                return;
+            }
             refreshPalette();
             if (chart) {
                 chart.redraw(false);
@@ -841,9 +950,6 @@ onMounted(() => {
         reducedMotionQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
         prefersReducedMotion = reducedMotionQuery.matches;
         reducedMotionQuery.addEventListener('change', handleReducedMotionChange);
-    }
-    if (typeof document !== 'undefined') {
-        document.addEventListener('visibilitychange', handleVisibilityChange);
     }
 
     refreshPalette();
@@ -875,6 +981,8 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
     stopAnimationLoop();
+    primaryGradientCache = null;
+    secondaryGradientCache = null;
     if (resizeObserver) {
         resizeObserver.disconnect();
         resizeObserver = null;
@@ -882,9 +990,6 @@ onBeforeUnmount(() => {
     if (reducedMotionQuery) {
         reducedMotionQuery.removeEventListener('change', handleReducedMotionChange);
         reducedMotionQuery = null;
-    }
-    if (typeof document !== 'undefined') {
-        document.removeEventListener('visibilitychange', handleVisibilityChange);
     }
     if (chart) {
         chart.destroy();
