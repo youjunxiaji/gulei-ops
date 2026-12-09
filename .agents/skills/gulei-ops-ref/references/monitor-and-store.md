@@ -4,7 +4,7 @@
 
 - 实时监控采集与解析：`src-tauri/src/monitor.rs`、`src-tauri/src/docker_detail.rs`
 - 工作区配置存储：`src-tauri/src/workspace_store.rs`
-- 前端监控与图表组件：`src/components/MonitorPane.vue`、`src/components/SparklineChart.vue`、`src/components/DockerDetailDrawer.vue`
+- 前端监控与图表组件：`src/components/MonitorPane.vue`、`src/components/GpuMonitorCard.vue`、`src/components/SparklineChart.vue`、`src/components/DockerDetailDrawer.vue`
 
 ## 免 Agent 实时状态采集
 
@@ -15,7 +15,8 @@
     - `/proc/net/dev`：汇总物理网卡下行（RX）与上行（TX）累计字节及错包/丢包计数并结合上次采样时间差算出总吞吐速率（B/s）与丢包率（`netErrorPerSec`），默认排除 `lo` 与常见容器/虚拟网桥（`docker*`、`br-*`、`veth*`、`virbr*`、`cni*` 等）避免重复计费，若无物理网卡则自动回退汇总非 `lo` 接口；
     - `/proc/pressure/{cpu,memory,io}`：在支持 Linux PSI（4.20+）的主机上按需读取首行 `some avg10` 停顿占比（%），旧内核缺失时返回 `null` 不影响其他指标；
     - `df -P -B1 -x tmpfs -x devtmpfs -x squashfs -x overlay`（不兼容时回退 `df -P -k` 并换算字节）：按挂载点去重，并将 `/` 排序置顶；
-    - `docker ps -a`（Tab 分隔格式化输出）：按运行状态优先级（运行中、重启中、已暂停等）与名称排序并统计运行数；未安装 Docker、无 daemon 权限或服务未运行时返回结构化可用性状态与提示，不影响其余系统指标采集。
+    - `docker ps -a`（Tab 分隔格式化输出）：按运行状态优先级（运行中、重启中、已暂停等）与名称排序并统计运行数；未安装 Docker、无 daemon 权限或服务未运行时返回结构化可用性状态与提示，不影响其余系统指标采集；
+    - `nvidia-smi`（CSV 无表头无单位格式）：自动探测远端是否安装且存在可用 NVIDIA GPU，采集各卡索引、UUID、型号、驱动版本、算力/显存带宽利用率、显存占用（MiB 换算字节）、温度、功耗/上限、风扇转速与 P-State，并关联 `--query-compute-apps` 显存占用进程及 `ps` 补全运行用户与启动命令（同卡重复 PID 合并累加显存、按显存降序排列）；无 GPU 主机或驱动未就绪时返回 `null`（前端自动隐藏 GPU 板块），`[N/A]` / `[Not Supported]` 字段按可空降级处理。
 - 首次连接执行间隔 200ms 的快速双采样，使面板首帧即展示真实 CPU 使用率与网络收发速率，避免首帧全 0。
 - `MonitorSnapshot` 对 `load1m`、`load5m`、`load15m` 显式标注 `#[serde(rename = "...")]`，避免 serde 对下划线加数字的默认转换与前端类型不一致。
 - 通过命令通道支持 `refresh_monitor`（立即采样）、`set_monitor_paused`（暂停/恢复）与 `stop_monitor`（立即中止 Tokio 任务并释放 SSH 连接引用）；前端在工作区不可见或主窗口失焦时通过 `set_monitor_paused` 自动暂停后端轮询，恢复可见且未手动暂停时解除暂停并由后端立即采样一帧。

@@ -108,6 +108,28 @@ const computeNetErrorScore = (errorPerSec: number): number => {
     return Math.min(95, 80 + ((errorPerSec - 10) / 20) * 15);
 };
 
+// 仅在 GPU 显存逼近上限（>=88%）时拉高压力分，避免常驻推理模型误报吃力
+const computeGpuMemScore = (usagePercent: number): number => {
+    if (!Number.isFinite(usagePercent) || usagePercent < 88) {
+        return 0;
+    }
+    if (usagePercent < 95) {
+        return 70 + ((usagePercent - 88) / 7) * 16;
+    }
+    return Math.min(100, 86 + ((usagePercent - 95) / 5) * 14);
+};
+
+// 仅在 GPU 温度偏高（>=80°C）时拉高过热压力分
+const computeGpuTempScore = (tempC: number): number => {
+    if (!Number.isFinite(tempC) || tempC < 80) {
+        return 0;
+    }
+    if (tempC < 86) {
+        return 65 + ((tempC - 80) / 6) * 17;
+    }
+    return Math.min(98, 82 + ((tempC - 86) / 10) * 16);
+};
+
 // 根据单个负载值与逻辑核数的比值返回语义样式类
 export const getLoadRatioToneClass = (load: number, cpuCores: number): string => {
     const cores = Math.max(1, cpuCores || 1);
@@ -187,7 +209,68 @@ export const evaluateServerPressure = (snapshot: MonitorSnapshot): ServerPressur
         level: scoreToPressureLevel(memScore),
     });
 
-    // 4. Linux PSI 磁盘 I/O 停顿（支持 PSI 的内核才展示）
+    // 4. NVIDIA GPU 算力、显存峰值与温度（存在 GPU 时自动纳入）
+    const gpus = snapshot.gpu?.gpus ?? [];
+    if (gpus.length > 0) {
+        let peakUtil = -1;
+        let peakUtilIndex = gpus[0].index;
+        let peakMem = -1;
+        let peakMemIndex = gpus[0].index;
+        let peakTemp = -1;
+        let peakTempIndex = gpus[0].index;
+
+        for (const gpu of gpus) {
+            if (gpu.utilizationPercent !== null && gpu.utilizationPercent > peakUtil) {
+                peakUtil = gpu.utilizationPercent;
+                peakUtilIndex = gpu.index;
+            }
+            if (gpu.memUsagePercent !== null && gpu.memUsagePercent > peakMem) {
+                peakMem = gpu.memUsagePercent;
+                peakMemIndex = gpu.index;
+            }
+            if (gpu.temperatureC !== null && gpu.temperatureC > peakTemp) {
+                peakTemp = gpu.temperatureC;
+                peakTempIndex = gpu.index;
+            }
+        }
+
+        const utilScore = peakUtil >= 0 ? clampScore(peakUtil) : 0;
+        const gpuMemScore = peakMem >= 0 ? clampScore(computeGpuMemScore(peakMem)) : 0;
+        const gpuTempScore = peakTemp >= 0 ? clampScore(computeGpuTempScore(peakTemp)) : 0;
+        const gpuScore = Math.max(utilScore, gpuMemScore, gpuTempScore);
+
+        const formatGpuTag = (index: number): string => (gpus.length > 1 ? `GPU${index}` : 'GPU');
+        let shortReason = `${formatGpuTag(peakUtilIndex)} ${Math.max(0, peakUtil).toFixed(0)}%`;
+        if (gpuMemScore >= utilScore && gpuMemScore >= gpuTempScore && peakMem >= 88) {
+            shortReason = `${formatGpuTag(peakMemIndex)} 显存 ${peakMem.toFixed(0)}%`;
+        } else if (gpuTempScore >= utilScore && gpuTempScore > gpuMemScore && peakTemp >= 80) {
+            shortReason = `${formatGpuTag(peakTempIndex)} ${peakTemp.toFixed(0)}°C`;
+        } else if (peakUtil >= 0) {
+            shortReason = `${formatGpuTag(peakUtilIndex)} 算力 ${peakUtil.toFixed(0)}%`;
+        }
+
+        const detailParts: string[] = [];
+        if (peakUtil >= 0) {
+            detailParts.push(`算力 ${peakUtil.toFixed(0)}%`);
+        }
+        if (peakMem >= 0) {
+            detailParts.push(`显存 ${peakMem.toFixed(1)}%`);
+        }
+        if (peakTemp >= 0) {
+            detailParts.push(`${peakTemp.toFixed(0)}°C`);
+        }
+
+        factors.push({
+            key: 'gpu',
+            label: gpus.length > 1 ? `GPU 峰值（${gpus.length} 卡）` : 'GPU 状态',
+            valueText: detailParts.length > 0 ? detailParts.join(' · ') : `${gpus.length} 张显卡`,
+            shortReason,
+            score: gpuScore,
+            level: scoreToPressureLevel(gpuScore),
+        });
+    }
+
+    // 5. Linux PSI 磁盘 I/O 停顿（支持 PSI 的内核才展示）
     if (psi.ioSomeAvg10 !== null) {
         const ioScore = clampScore(computePsiStallScore(psi.ioSomeAvg10, 10, 25));
         factors.push({

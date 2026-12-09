@@ -177,6 +177,36 @@ export interface PressureMetrics {
     ioSomeAvg10: number | null;
 }
 
+export interface GpuProcessMetric {
+    pid: number;
+    processName: string;
+    user: string;
+    command: string;
+    usedMemBytes: number | null;
+}
+
+export interface GpuDeviceMetric {
+    index: number;
+    uuid: string;
+    name: string;
+    utilizationPercent: number | null;
+    memUtilizationPercent: number | null;
+    memUsedBytes: number | null;
+    memTotalBytes: number | null;
+    memUsagePercent: number | null;
+    temperatureC: number | null;
+    powerDrawWatts: number | null;
+    powerLimitWatts: number | null;
+    fanSpeedPercent: number | null;
+    pstate: string;
+    processes: GpuProcessMetric[];
+}
+
+export interface GpuOverview {
+    driverVersion: string;
+    gpus: GpuDeviceMetric[];
+}
+
 export interface MonitorSnapshot {
     timestampMs: number;
     cpuUsagePercent: number;
@@ -191,6 +221,7 @@ export interface MonitorSnapshot {
     netTxBytesPerSec: number;
     netErrorPerSec: number;
     pressure: PressureMetrics;
+    gpu: GpuOverview | null;
     docker: DockerOverview;
     disks: DiskMetric[];
 }

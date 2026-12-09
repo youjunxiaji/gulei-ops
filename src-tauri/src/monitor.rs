@@ -27,7 +27,23 @@ const METRICS_COMMAND: &str = concat!(
     r#"docker_out=$(PATH="$PATH:/usr/local/bin:/usr/sbin" docker ps -a --format '{{.ID}}{{"\t"}}{{.Names}}{{"\t"}}{{.Image}}{{"\t"}}{{.State}}{{"\t"}}{{.Status}}{{"\t"}}{{.Ports}}' 2>&1); "#,
     r#"docker_rc=$?; "#,
     r#"if [ "$docker_rc" -eq 0 ]; then printf 'STATUS:OK\n'; [ -n "$docker_out" ] && printf '%s\n' "$docker_out"; else printf 'STATUS:ERR\n%s\n' "$docker_out"; fi; "#,
-    r#"else printf 'STATUS:NOT_INSTALLED\n'; fi"#,
+    r#"else printf 'STATUS:NOT_INSTALLED\n'; fi; "#,
+    r#"printf '===GPU===\n'; "#,
+    r#"if PATH="$PATH:/usr/local/bin:/usr/sbin:/usr/lib/wsl/lib" command -v nvidia-smi >/dev/null 2>&1; then "#,
+    r#"gpu_out=$(PATH="$PATH:/usr/local/bin:/usr/sbin:/usr/lib/wsl/lib" nvidia-smi --query-gpu=index,uuid,name,driver_version,utilization.gpu,utilization.memory,memory.used,memory.total,temperature.gpu,power.draw,power.limit,fan.speed,pstate --format=csv,noheader,nounits 2>/dev/null); "#,
+    r#"gpu_rc=$?; "#,
+    r#"if [ "$gpu_rc" -eq 0 ] && [ -n "$gpu_out" ]; then "#,
+    r#"printf 'STATUS:OK\n%s\n' "$gpu_out"; "#,
+    r#"printf 'GPU_SECTION:APPS\n'; "#,
+    r#"apps_out=$(PATH="$PATH:/usr/local/bin:/usr/sbin:/usr/lib/wsl/lib" nvidia-smi --query-compute-apps=gpu_uuid,pid,process_name,used_gpu_memory --format=csv,noheader,nounits 2>/dev/null); "#,
+    r#"if [ -n "$apps_out" ]; then "#,
+    r#"printf '%s\n' "$apps_out"; "#,
+    r#"printf 'GPU_SECTION:PROCS\n'; "#,
+    r#"gpu_pids=$(printf '%s\n' "$apps_out" | awk -F',' '{gsub(/^[ \t]+|[ \t]+$/, "", $2); if ($2 ~ /^[0-9]+$/) { if (seen[$2]++) next; out = out (out ? "," : "") $2 }} END { print out }'); "#,
+    r#"if [ -n "$gpu_pids" ]; then ps -ww -o pid=,user=,args= -p "$gpu_pids" 2>/dev/null | awk '{ if (length($0) > 280) print substr($0, 1, 280); else print }' || true; fi; "#,
+    r#"fi; "#,
+    r#"else printf 'STATUS:NONE\n'; fi; "#,
+    r#"else printf 'STATUS:NONE\n'; fi"#,
 );
 
 // 单个磁盘挂载点使用指标。
@@ -98,6 +114,45 @@ pub struct PressureMetrics {
     pub io_some_avg10: Option<f64>,
 }
 
+// 单个占用 GPU 显存的进程指标。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GpuProcessMetric {
+    pub pid: u32,
+    pub process_name: String,
+    pub user: String,
+    pub command: String,
+    pub used_mem_bytes: Option<u64>,
+}
+
+// 单张 NVIDIA GPU 实时指标。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GpuDeviceMetric {
+    pub index: u32,
+    pub uuid: String,
+    pub name: String,
+    pub utilization_percent: Option<f64>,
+    pub mem_utilization_percent: Option<f64>,
+    pub mem_used_bytes: Option<u64>,
+    pub mem_total_bytes: Option<u64>,
+    pub mem_usage_percent: Option<f64>,
+    pub temperature_c: Option<f64>,
+    pub power_draw_watts: Option<f64>,
+    pub power_limit_watts: Option<f64>,
+    pub fan_speed_percent: Option<f64>,
+    pub pstate: String,
+    pub processes: Vec<GpuProcessMetric>,
+}
+
+// 远程主机 NVIDIA GPU 实时监控汇总（无 GPU 主机为 None）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GpuOverview {
+    pub driver_version: String,
+    pub gpus: Vec<GpuDeviceMetric>,
+}
+
 // 单次 Linux 资源采集快照。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -118,6 +173,7 @@ pub struct MonitorSnapshot {
     pub net_tx_bytes_per_sec: f64,
     pub net_error_per_sec: f64,
     pub pressure: PressureMetrics,
+    pub gpu: Option<GpuOverview>,
     pub docker: DockerOverview,
     pub disks: Vec<DiskMetric>,
 }
@@ -132,7 +188,7 @@ pub struct MonitorSnapshot {
 )]
 pub enum MonitorEvent {
     Connected { monitor_id: String },
-    Snapshot(MonitorSnapshot),
+    Snapshot(Box<MonitorSnapshot>),
     Error { code: String, message: String },
     Stopped { reason: String },
 }
@@ -494,7 +550,7 @@ async fn sample_and_emit(
             match parse_metrics_output(&raw, ts, prev_state) {
                 Ok(snapshot) => {
                     *consecutive_errors = 0;
-                    let _ = on_event.send(MonitorEvent::Snapshot(snapshot));
+                    let _ = on_event.send(MonitorEvent::Snapshot(Box::new(snapshot)));
                     Ok(())
                 }
                 Err(parse_err) => {
@@ -617,6 +673,7 @@ pub fn parse_metrics_output(
     let pressure = parse_psi(sections.get("PSI").copied().unwrap_or(""));
     let disks = parse_disks(sections.get("DISK").copied().unwrap_or(""));
     let docker = parse_docker(sections.get("DOCKER").copied().unwrap_or(""));
+    let gpu = parse_gpu(sections.get("GPU").copied().unwrap_or(""));
 
     prev.cpu = Some(cpu_sample);
     if let Some(curr_net) = net_sample {
@@ -637,6 +694,7 @@ pub fn parse_metrics_output(
         net_tx_bytes_per_sec,
         net_error_per_sec,
         pressure,
+        gpu,
         docker,
         disks,
     })
@@ -656,7 +714,7 @@ fn split_sections(output: &str) -> HashMap<&str, &str> {
             .filter(|candidate| {
                 matches!(
                     *candidate,
-                    "STAT" | "CORES" | "LOAD" | "MEM" | "NET" | "PSI" | "DISK" | "DOCKER"
+                    "STAT" | "CORES" | "LOAD" | "MEM" | "NET" | "PSI" | "DISK" | "DOCKER" | "GPU"
                 )
             })
         {
@@ -1143,6 +1201,285 @@ fn docker_state_sort_rank(state: DockerContainerState) -> u8 {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GpuSectionStage {
+    Devices,
+    Apps,
+    Procs,
+}
+
+// 解析 nvidia-smi 的 GPU 指标、显存进程与 ps 补充命令；无 GPU 主机返回 None。
+fn parse_gpu(section: &str) -> Option<GpuOverview> {
+    let mut lines = section
+        .lines()
+        .map(|line| line.trim_end_matches('\r'))
+        .filter(|line| !line.trim().is_empty());
+
+    let status_line = lines.next().map(str::trim)?;
+    if status_line != "STATUS:OK" {
+        return None;
+    }
+
+    let mut stage = GpuSectionStage::Devices;
+    let mut driver_version = String::new();
+    let mut gpus: Vec<GpuDeviceMetric> = Vec::new();
+    let mut raw_apps: Vec<(String, u32, String, Option<u64>)> = Vec::new();
+    let mut proc_info_map: HashMap<u32, (String, String)> = HashMap::new();
+
+    for line in lines {
+        let trimmed = line.trim();
+        if trimmed == "GPU_SECTION:APPS" {
+            stage = GpuSectionStage::Apps;
+            continue;
+        }
+        if trimmed == "GPU_SECTION:PROCS" {
+            stage = GpuSectionStage::Procs;
+            continue;
+        }
+
+        match stage {
+            GpuSectionStage::Devices => {
+                if let Some((device, dev_driver)) = parse_gpu_device_line(trimmed) {
+                    if driver_version.is_empty() && !dev_driver.is_empty() {
+                        driver_version = dev_driver;
+                    }
+                    gpus.push(device);
+                }
+            }
+            GpuSectionStage::Apps => {
+                if let Some(app) = parse_gpu_app_line(trimmed) {
+                    raw_apps.push(app);
+                }
+            }
+            GpuSectionStage::Procs => {
+                if let Some((pid, user, command)) = parse_gpu_proc_line(line) {
+                    proc_info_map.insert(pid, (user, command));
+                }
+            }
+        }
+    }
+
+    if gpus.is_empty() {
+        return None;
+    }
+
+    gpus.sort_by_key(|gpu| gpu.index);
+
+    let uuid_to_pos: HashMap<String, usize> = gpus
+        .iter()
+        .enumerate()
+        .map(|(pos, gpu)| (gpu.uuid.clone(), pos))
+        .collect();
+
+    for (gpu_uuid, pid, raw_name, used_mem_bytes) in raw_apps {
+        let Some(&pos) = uuid_to_pos.get(&gpu_uuid) else {
+            continue;
+        };
+        let (user, ps_cmd) = proc_info_map
+            .get(&pid)
+            .cloned()
+            .unwrap_or_else(|| (String::new(), String::new()));
+        let command = if !ps_cmd.is_empty() {
+            ps_cmd
+        } else {
+            raw_name.clone()
+        };
+        let process_name = if !raw_name.is_empty() {
+            raw_name
+        } else {
+            command
+                .split_whitespace()
+                .next()
+                .unwrap_or("")
+                .to_string()
+        };
+
+        let processes = &mut gpus[pos].processes;
+        if let Some(existing) = processes.iter_mut().find(|item| item.pid == pid) {
+            existing.used_mem_bytes = match (existing.used_mem_bytes, used_mem_bytes) {
+                (Some(prev), Some(curr)) => Some(prev.saturating_add(curr)),
+                (Some(prev), None) => Some(prev),
+                (None, Some(curr)) => Some(curr),
+                (None, None) => None,
+            };
+            if existing.process_name.is_empty() && !process_name.is_empty() {
+                existing.process_name = process_name;
+            }
+            if existing.user.is_empty() && !user.is_empty() {
+                existing.user = user;
+            }
+            if existing.command.is_empty() && !command.is_empty() {
+                existing.command = command;
+            }
+        } else {
+            processes.push(GpuProcessMetric {
+                pid,
+                process_name,
+                user,
+                command,
+                used_mem_bytes,
+            });
+        }
+    }
+
+    for gpu in &mut gpus {
+        gpu.processes.sort_by(|a, b| {
+            b.used_mem_bytes
+                .unwrap_or(0)
+                .cmp(&a.used_mem_bytes.unwrap_or(0))
+                .then_with(|| a.pid.cmp(&b.pid))
+        });
+    }
+
+    Some(GpuOverview {
+        driver_version,
+        gpus,
+    })
+}
+
+fn parse_gpu_device_line(line: &str) -> Option<(GpuDeviceMetric, String)> {
+    let parts: Vec<&str> = line.split(',').collect();
+    if parts.len() < 13 {
+        return None;
+    }
+
+    let index = parts[0].trim().parse::<u32>().ok()?;
+    let raw_uuid = clean_nvidia_text(parts[1]);
+    let uuid = if raw_uuid.is_empty() {
+        format!("gpu-{index}")
+    } else {
+        raw_uuid
+    };
+
+    let tail_start = parts.len() - 10;
+    let raw_name = parts[2..tail_start].join(",");
+    let name = clean_nvidia_text(&raw_name);
+    let display_name = if name.is_empty() {
+        format!("NVIDIA GPU {index}")
+    } else {
+        name
+    };
+
+    let driver_version = clean_nvidia_text(parts[tail_start]);
+    let utilization_percent = parse_optional_percent(parts[tail_start + 1]);
+    let mem_utilization_percent = parse_optional_percent(parts[tail_start + 2]);
+    let mem_used_bytes = parse_optional_mib_to_bytes(parts[tail_start + 3]);
+    let mem_total_bytes = parse_optional_mib_to_bytes(parts[tail_start + 4]);
+    let mem_usage_percent = match (mem_used_bytes, mem_total_bytes) {
+        (Some(used), Some(total)) if total > 0 => {
+            Some(((used as f64 / total as f64) * 100.0).clamp(0.0, 100.0))
+        }
+        _ => None,
+    };
+    let temperature_c = parse_optional_non_negative_f64(parts[tail_start + 5]);
+    let power_draw_watts = parse_optional_non_negative_f64(parts[tail_start + 6]);
+    let power_limit_watts = parse_optional_non_negative_f64(parts[tail_start + 7]);
+    let fan_speed_percent = parse_optional_percent(parts[tail_start + 8]);
+    let pstate = clean_nvidia_text(parts[tail_start + 9]);
+
+    Some((
+        GpuDeviceMetric {
+            index,
+            uuid,
+            name: display_name,
+            utilization_percent,
+            mem_utilization_percent,
+            mem_used_bytes,
+            mem_total_bytes,
+            mem_usage_percent,
+            temperature_c,
+            power_draw_watts,
+            power_limit_watts,
+            fan_speed_percent,
+            pstate,
+            processes: Vec::new(),
+        },
+        driver_version,
+    ))
+}
+
+fn parse_gpu_app_line(line: &str) -> Option<(String, u32, String, Option<u64>)> {
+    let parts: Vec<&str> = line.split(',').collect();
+    if parts.len() < 4 {
+        return None;
+    }
+
+    let gpu_uuid = clean_nvidia_text(parts[0]);
+    if gpu_uuid.is_empty() {
+        return None;
+    }
+    let pid = parts[1].trim().parse::<u32>().ok()?;
+    let used_mem_bytes = parse_optional_mib_to_bytes(parts[parts.len() - 1]);
+    let raw_name = parts[2..parts.len() - 1].join(",");
+    let process_name = clean_nvidia_text(&raw_name);
+
+    Some((gpu_uuid, pid, process_name, used_mem_bytes))
+}
+
+fn parse_gpu_proc_line(line: &str) -> Option<(u32, String, String)> {
+    let trimmed = line.trim_start();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let pid_end = trimmed.find(char::is_whitespace)?;
+    let pid = trimmed[..pid_end].parse::<u32>().ok()?;
+    let after_pid = trimmed[pid_end..].trim_start();
+    if after_pid.is_empty() {
+        return None;
+    }
+    match after_pid.find(char::is_whitespace) {
+        Some(user_end) => {
+            let user = after_pid[..user_end].to_string();
+            let command = after_pid[user_end..].trim().to_string();
+            Some((pid, user, command))
+        }
+        None => Some((pid, after_pid.to_string(), String::new())),
+    }
+}
+
+fn clean_nvidia_text(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || (trimmed.starts_with('[') && trimmed.ends_with(']'))
+        || trimmed.eq_ignore_ascii_case("n/a")
+        || trimmed.eq_ignore_ascii_case("na")
+    {
+        return String::new();
+    }
+    trimmed.to_string()
+}
+
+fn parse_optional_non_negative_f64(raw: &str) -> Option<f64> {
+    let cleaned = clean_nvidia_text(raw);
+    if cleaned.is_empty() {
+        return None;
+    }
+    cleaned
+        .parse::<f64>()
+        .ok()
+        .filter(|val| val.is_finite() && *val >= 0.0)
+}
+
+fn parse_optional_percent(raw: &str) -> Option<f64> {
+    parse_optional_non_negative_f64(raw).map(|val| val.clamp(0.0, 100.0))
+}
+
+fn parse_optional_mib_to_bytes(raw: &str) -> Option<u64> {
+    let cleaned = clean_nvidia_text(raw);
+    if cleaned.is_empty() {
+        return None;
+    }
+    const BYTES_PER_MIB: u64 = 1024 * 1024;
+    if let Ok(mib) = cleaned.parse::<u64>() {
+        return Some(mib.saturating_mul(BYTES_PER_MIB));
+    }
+    cleaned
+        .parse::<f64>()
+        .ok()
+        .filter(|val| val.is_finite() && *val >= 0.0)
+        .map(|mib| (mib * BYTES_PER_MIB as f64).round() as u64)
+}
+
 fn now_epoch_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -1369,6 +1706,98 @@ STATUS:NOT_INSTALLED
         // 未安装 Docker 时应优雅返回 NotInstalled 且不影响其余指标。
         assert_eq!(snap.docker.availability, DockerAvailability::NotInstalled);
         assert!(snap.docker.containers.is_empty());
+        // 无 GPU 输出段时应自动返回 None。
+        assert!(snap.gpu.is_none());
+    }
+
+    #[test]
+    fn parses_nvidia_gpu_devices_processes_and_ps_metadata() {
+        let gpu_section = r#"STATUS:OK
+1, GPU-87f9885e, NVIDIA GeForce RTX 4090, 595.58.03, 72, 41, 18270, 24564, 66, 312.50, 450.00, 58, P2
+0, GPU-dc242344, NVIDIA GeForce RTX 4090, 595.58.03, 15, 8, 9676, 24564, 38, 45.20, 450.00, 33, P8
+GPU_SECTION:APPS
+GPU-dc242344, 806308, VLLM::EngineCore, 9664
+GPU-87f9885e, 2171518, /usr/lib/ollama/llama-server, 18000
+GPU-87f9885e, 2171518, /usr/lib/ollama/llama-server, 260
+GPU-87f9885e, 9001, /opt/venv/bin/python3, 512
+GPU_SECTION:PROCS
+ 806308 wgu      VLLM::EngineCore --tensor-parallel-size 1
+2171518 root     /usr/lib/ollama/llama-server --model /root/.ollama/models/gemma4 --port 38161
+"#;
+
+        let overview = parse_gpu(gpu_section).expect("应成功解析双卡 GPU 指标");
+        assert_eq!(overview.driver_version, "595.58.03");
+        assert_eq!(overview.gpus.len(), 2);
+
+        // 应按 GPU 序号升序排列。
+        let gpu0 = &overview.gpus[0];
+        assert_eq!(gpu0.index, 0);
+        assert_eq!(gpu0.uuid, "GPU-dc242344");
+        assert_eq!(gpu0.name, "NVIDIA GeForce RTX 4090");
+        assert_eq!(gpu0.utilization_percent, Some(15.0));
+        assert_eq!(gpu0.mem_utilization_percent, Some(8.0));
+        assert_eq!(gpu0.mem_used_bytes, Some(9676 * 1024 * 1024));
+        assert_eq!(gpu0.mem_total_bytes, Some(24564 * 1024 * 1024));
+        assert!(
+            (gpu0.mem_usage_percent.unwrap() - (9676.0 / 24564.0 * 100.0)).abs() < 1e-6
+        );
+        assert_eq!(gpu0.temperature_c, Some(38.0));
+        assert_eq!(gpu0.power_draw_watts, Some(45.2));
+        assert_eq!(gpu0.power_limit_watts, Some(450.0));
+        assert_eq!(gpu0.fan_speed_percent, Some(33.0));
+        assert_eq!(gpu0.pstate, "P8");
+        assert_eq!(gpu0.processes.len(), 1);
+        assert_eq!(gpu0.processes[0].pid, 806308);
+        assert_eq!(gpu0.processes[0].process_name, "VLLM::EngineCore");
+        assert_eq!(gpu0.processes[0].user, "wgu");
+        assert_eq!(
+            gpu0.processes[0].command,
+            "VLLM::EngineCore --tensor-parallel-size 1"
+        );
+        assert_eq!(gpu0.processes[0].used_mem_bytes, Some(9664 * 1024 * 1024));
+
+        // GPU 1 上重复 PID 应合并累加显存，并按显存降序排列；缺少 ps 记录的进程回退使用 process_name。
+        let gpu1 = &overview.gpus[1];
+        assert_eq!(gpu1.index, 1);
+        assert_eq!(gpu1.processes.len(), 2);
+        assert_eq!(gpu1.processes[0].pid, 2171518);
+        assert_eq!(gpu1.processes[0].user, "root");
+        assert_eq!(
+            gpu1.processes[0].command,
+            "/usr/lib/ollama/llama-server --model /root/.ollama/models/gemma4 --port 38161"
+        );
+        assert_eq!(gpu1.processes[0].used_mem_bytes, Some(18260 * 1024 * 1024));
+        assert_eq!(gpu1.processes[1].pid, 9001);
+        assert_eq!(gpu1.processes[1].user, "");
+        assert_eq!(gpu1.processes[1].command, "/opt/venv/bin/python3");
+        assert_eq!(gpu1.processes[1].used_mem_bytes, Some(512 * 1024 * 1024));
+    }
+
+    #[test]
+    fn handles_missing_gpu_and_na_fields() {
+        assert!(parse_gpu("").is_none());
+        assert!(parse_gpu("STATUS:NONE\n").is_none());
+        assert!(parse_gpu("STATUS:OK\n").is_none());
+
+        // 数据中心被动散热卡（无风扇/功耗不可用）与 [N/A] 字段应优雅降级为 None。
+        let datacenter_gpu = r#"STATUS:OK
+0, GPU-a100-01, NVIDIA A100-SXM4-80GB, 550.90.07, 88, [N/A], 40960, 81920, 52, [Not Supported], [Not Supported], [N/A], [N/A]
+GPU_SECTION:APPS
+GPU-a100-01, 4242, /usr/bin/python, [N/A]
+"#;
+        let overview = parse_gpu(datacenter_gpu).expect("应保留可用字段");
+        assert_eq!(overview.driver_version, "550.90.07");
+        let gpu = &overview.gpus[0];
+        assert_eq!(gpu.utilization_percent, Some(88.0));
+        assert_eq!(gpu.mem_utilization_percent, None);
+        assert!((gpu.mem_usage_percent.unwrap() - 50.0).abs() < 1e-6);
+        assert_eq!(gpu.temperature_c, Some(52.0));
+        assert_eq!(gpu.power_draw_watts, None);
+        assert_eq!(gpu.power_limit_watts, None);
+        assert_eq!(gpu.fan_speed_percent, None);
+        assert_eq!(gpu.pstate, "");
+        assert_eq!(gpu.processes.len(), 1);
+        assert_eq!(gpu.processes[0].used_mem_bytes, None);
     }
 
     #[test]
@@ -1429,6 +1858,31 @@ STATUS:NOT_INSTALLED
                 mem_some_avg10: Some(0.0),
                 io_some_avg10: Some(3.4),
             },
+            gpu: Some(GpuOverview {
+                driver_version: "595.58.03".to_string(),
+                gpus: vec![GpuDeviceMetric {
+                    index: 0,
+                    uuid: "GPU-dc242344".to_string(),
+                    name: "NVIDIA GeForce RTX 4090".to_string(),
+                    utilization_percent: Some(64.0),
+                    mem_utilization_percent: Some(30.0),
+                    mem_used_bytes: Some(12_884_901_888),
+                    mem_total_bytes: Some(25_769_803_776),
+                    mem_usage_percent: Some(50.0),
+                    temperature_c: Some(58.0),
+                    power_draw_watts: Some(210.5),
+                    power_limit_watts: Some(450.0),
+                    fan_speed_percent: Some(45.0),
+                    pstate: "P2".to_string(),
+                    processes: vec![GpuProcessMetric {
+                        pid: 806308,
+                        process_name: "VLLM::EngineCore".to_string(),
+                        user: "wgu".to_string(),
+                        command: "VLLM::EngineCore".to_string(),
+                        used_mem_bytes: Some(10_737_418_240),
+                    }],
+                }],
+            }),
             docker: DockerOverview {
                 availability: DockerAvailability::Available,
                 message: String::new(),
@@ -1479,6 +1933,34 @@ STATUS:NOT_INSTALLED
         assert_eq!(val["pressure"]["cpuSomeAvg10"], 1.2);
         assert_eq!(val["pressure"]["memSomeAvg10"], 0.0);
         assert_eq!(val["pressure"]["ioSomeAvg10"], 3.4);
+        assert_eq!(val["gpu"]["driverVersion"], "595.58.03");
+        assert_eq!(val["gpu"]["gpus"][0]["index"], 0);
+        assert_eq!(val["gpu"]["gpus"][0]["uuid"], "GPU-dc242344");
+        assert_eq!(val["gpu"]["gpus"][0]["name"], "NVIDIA GeForce RTX 4090");
+        assert_eq!(val["gpu"]["gpus"][0]["utilizationPercent"], 64.0);
+        assert_eq!(val["gpu"]["gpus"][0]["memUtilizationPercent"], 30.0);
+        assert_eq!(val["gpu"]["gpus"][0]["memUsedBytes"], 12_884_901_888u64);
+        assert_eq!(val["gpu"]["gpus"][0]["memTotalBytes"], 25_769_803_776u64);
+        assert_eq!(val["gpu"]["gpus"][0]["memUsagePercent"], 50.0);
+        assert_eq!(val["gpu"]["gpus"][0]["temperatureC"], 58.0);
+        assert_eq!(val["gpu"]["gpus"][0]["powerDrawWatts"], 210.5);
+        assert_eq!(val["gpu"]["gpus"][0]["powerLimitWatts"], 450.0);
+        assert_eq!(val["gpu"]["gpus"][0]["fanSpeedPercent"], 45.0);
+        assert_eq!(val["gpu"]["gpus"][0]["pstate"], "P2");
+        assert_eq!(val["gpu"]["gpus"][0]["processes"][0]["pid"], 806308);
+        assert_eq!(
+            val["gpu"]["gpus"][0]["processes"][0]["processName"],
+            "VLLM::EngineCore"
+        );
+        assert_eq!(val["gpu"]["gpus"][0]["processes"][0]["user"], "wgu");
+        assert_eq!(
+            val["gpu"]["gpus"][0]["processes"][0]["command"],
+            "VLLM::EngineCore"
+        );
+        assert_eq!(
+            val["gpu"]["gpus"][0]["processes"][0]["usedMemBytes"],
+            10_737_418_240u64
+        );
         assert_eq!(val["docker"]["availability"], "available");
         assert_eq!(val["docker"]["runningCount"], 1);
         assert_eq!(val["docker"]["totalCount"], 2);
@@ -1509,7 +1991,7 @@ STATUS:NOT_INSTALLED
             "daemonUnavailable"
         );
 
-        let event = serde_json::to_value(MonitorEvent::Snapshot(snap)).unwrap();
+        let event = serde_json::to_value(MonitorEvent::Snapshot(Box::new(snap))).unwrap();
         assert_eq!(event["event"], "snapshot");
         assert_eq!(event["data"]["load1m"], 0.4);
         assert_eq!(event["data"]["docker"]["runningCount"], 1);

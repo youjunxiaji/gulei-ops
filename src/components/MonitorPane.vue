@@ -39,6 +39,7 @@ import {
     DockerContainerState,
     DockerOverview,
     ErrorCode,
+    GpuOverview,
     MonitorEvent,
     MonitorSnapshot,
     PanelConfig,
@@ -64,6 +65,7 @@ import {
     getLoadRatioToneClass,
 } from '../utils/serverPressure';
 import DockerDetailDrawer from './DockerDetailDrawer.vue';
+import GpuMonitorCard from './GpuMonitorCard.vue';
 import SparklineChart from './SparklineChart.vue';
 
 interface Props {
@@ -179,6 +181,10 @@ const statusPill = computed<{ label: string; toneClass: string }>(() => {
 });
 
 const dockerOverview = computed<DockerOverview | null>(() => latestSnapshot.value?.docker ?? null);
+
+const gpuOverview = computed<GpuOverview | null>(() => latestSnapshot.value?.gpu ?? null);
+
+const hasGpu = computed<boolean>(() => Boolean(gpuOverview.value && gpuOverview.value.gpus.length > 0));
 
 const dockerContainers = computed<DockerContainerMetric[]>(
     () => dockerOverview.value?.containers ?? [],
@@ -787,7 +793,7 @@ onBeforeUnmount(() => {
         </div>
 
         <div class="monitor-pane__body">
-            <!-- 顶部综合压力摘要条 + 5 张核心实时监控卡片 -->
+            <!-- 顶部综合压力摘要条 + 核心实时监控卡片（存在 GPU 时自动显示 GPU 板块） -->
             <div class="monitor-cards">
                 <NTooltip
                     v-if="serverPressure"
@@ -1005,7 +1011,14 @@ onBeforeUnmount(() => {
                     />
                 </article>
 
-                <!-- 3. 网络流量 -->
+                <!-- 3. NVIDIA GPU 状态（仅在存在 GPU 时自动展示） -->
+                <GpuMonitorCard
+                    v-if="hasGpu && gpuOverview"
+                    :overview="gpuOverview"
+                    :host-alias="hostAlias"
+                />
+
+                <!-- 4. 网络流量 -->
                 <article class="metric-card">
                     <div class="metric-card__head">
                         <div class="metric-card__label">
@@ -1056,7 +1069,7 @@ onBeforeUnmount(() => {
                     />
                 </article>
 
-                <!-- 4. Docker 容器 -->
+                <!-- 5. Docker 容器 -->
                 <article class="metric-card">
                     <div class="metric-card__head">
                         <div class="metric-card__label">
@@ -1131,7 +1144,7 @@ onBeforeUnmount(() => {
                     </div>
                 </article>
 
-                <!-- 5. 磁盘使用 -->
+                <!-- 6. 磁盘使用 -->
                 <article class="metric-card">
                     <div class="metric-card__head">
                         <div class="metric-card__label">
