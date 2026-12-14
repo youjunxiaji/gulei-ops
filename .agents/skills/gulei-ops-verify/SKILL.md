@@ -20,7 +20,7 @@ description: "在 gulei-ops 中编写或运行 Rust 单元测试、前端类型�
 
 - Rust 单测写在对应模块 `#[cfg(test)] mod tests` 中，重点覆盖：
     - `ssh_config.rs`：通配符过滤、多别名、重名块首值优先、`~/` 路径展开、注释、自定义端口与 `Host *` 默认值；
-    - `workspace_store.rs`：使用 `std::env::temp_dir()` 隔离目录测试 CRUD、比例更新、`reorder` 顺序持久化、`touch` 与 4 空格 JSON 格式；
+    - `workspace_store.rs`：使用 `std::env::temp_dir()` 隔离目录测试 CRUD、旧配置无 `group` 兼容反序列化、分组首尾空白裁剪、比例更新、`reorder` 顺序持久化、`move_to_group` 跨组移动与重排、`rename_group` 重命名/合并/解散、`assign_group` 批量分配分组、`touch` 与 4 空格 JSON 格式；
     - `ssh_pool.rs`：加密私钥缺密码/错密码识别、RSA 哈希协商判定、内存密码缓存与结构化错误码前缀；
     - `terminal.rs`：启动目录与命令的单引号安全转义、`TerminalEvent` JSON 字段命名；
     - `monitor.rs`：CPU 双采样差值与逻辑核数解析、旧内核无 `MemAvailable` 与无 PSI 回退、`/proc/net/dev` 物理网卡汇总/错包丢包率与虚拟桥接过滤、`df -B1` 与 `df -k` 换算、`docker ps -a` 状态与可用性回退、`nvidia-smi` 多卡指标/显存进程合并/`ps` 命令补全/无 GPU 及 `[N/A]` 字段回退、`load1m`/`load5m`/`load15m` 及网络/PSI/GPU 字段序列化。

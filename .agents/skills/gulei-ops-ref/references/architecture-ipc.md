@@ -9,7 +9,7 @@
 - 前端状态与密码广播：`src/stores/workspaceStore.ts`
 - 后端入口与命令注册：`src-tauri/src/lib.rs`、`src-tauri/src/main.rs`
 
-## 19 个 IPC 命令总览
+## 22 个 IPC 命令总览
 
 Tauri v2 自动把 Rust `snake_case` 参数名映射为前端 `camelCase`。
 
@@ -21,6 +21,9 @@ Tauri v2 自动把 Rust `snake_case` 参数名映射为前端 `camelCase`。
 | 主机与工作区 | `delete_workspace` | 按 ID 删除工作区 |
 | 主机与工作区 | `update_panel_ratios` | 持久化分屏拖拽后的各面板宽度比例 |
 | 主机与工作区 | `reorder_workspaces` | 按传入 ID 列表重排并持久化工作区自定义顺序 |
+| 主机与工作区 | `move_workspace_to_group` | 原子更新指定工作区的所属分组并按传入 ID 顺序重排（空分组名表示移至未分组） |
+| 主机与工作区 | `rename_workspace_group` | 批量重命名工作区分组（目标名称为空时解散分组，目标已存在时合并分组） |
+| 主机与工作区 | `assign_workspace_group` | 批量将指定多个工作区归入目标分组（单次原子写盘） |
 | 主机与工作区 | `touch_workspace` | 更新工作区 `lastUsedAt`（毫秒时间戳）并返回最新对象 |
 | 终端 PTY | `open_terminal` | 在复用 SSH 连接上打开 PTY 会话并绑定 `TerminalEvent` Channel |
 | 终端 PTY | `write_terminal` | 向 PTY 写入终端输入（UTF-8 `data`，兼容可选 `dataBase64`） |

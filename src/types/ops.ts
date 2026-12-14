@@ -51,6 +51,7 @@ export interface PanelConfig {
 export interface WorkspaceConfig {
     id: string;
     name: string;
+    group: string;
     hostAlias: string;
     lastUsedAt: number;
     panels: PanelConfig[];

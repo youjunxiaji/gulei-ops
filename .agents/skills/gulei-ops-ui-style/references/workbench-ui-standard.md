@@ -18,9 +18,9 @@
 ## 二、窗口与整体布局
 
 - 主窗口在 `src-tauri/tauri.conf.json` 默认以最大化启动（`maximized: true`，铺满当前桌面可用区域、保留菜单栏与 Dock），并使用 macOS `titleBarStyle: "Overlay"` + `hiddenTitle: true`。
-- `TopTabBar.vue` 左侧预留 `78px` 避让红绿灯按钮；已打开的工作区标签使用 Naive UI 原生卡片式 `NTabs`（`type="card"`、`size="small"`、`closable`），仅展示工作区名称并通过 `NTooltip` 悬停展示完整工作区名与主机连接地址；仅空白拖拽区域设置 `data-tauri-drag-region`，所有标签、关闭按钮与工具按钮均不可被拖拽区域吞掉点击事件。
-- 左侧边栏默认宽 `236px`，右缘提供拖拽调宽分隔条（范围 `180px`~`460px`，且受当前窗口宽度 45% 夹紧，双击或按 `Home` 恢复默认）并支持平滑收起；宽度与折叠状态分别持久化在 `localStorage` 键 `gulei-ops:sidebar-width` 与 `gulei-ops:sidebar-collapsed`。
-- 左侧侧边栏工作区列表通过 Pointer Events（`src/utils/usePointerReorder.ts`）支持拖拽排序，保持 `workspaces.json` 中的自定义顺序且不因点击打开重新按 `lastUsedAt` 跳动；分节栏右侧提供手动刷新按钮，点击并行重载 `workspaces.json` 与 `~/.ssh/config`，刷新成功后顶部弹出轻量自动消失 Toast 反馈最新工作区与主机数量，且不影响已打开的工作区会话。
+- `TopTabBar.vue` 左侧预留 `78px` 避让红绿灯按钮；已打开的工作区标签使用 Naive UI 原生卡片式 `NTabs`（`type="card"`、`size="small"`、`closable`），仅展示工作区名称并通过 `NTooltip` 悬停展示完整工作区名、所属分组（有分组时）与主机连接地址；仅空白拖拽区域设置 `data-tauri-drag-region`，所有标签、关闭按钮与工具按钮均不可被拖拽区域吞掉点击事件。
+- 左侧边栏默认宽 `236px`，右缘提供拖拽调宽分隔条（范围 `180px`~`460px`，且受当前窗口宽度 45% 夹紧，双击或按 `Home` 恢复默认）并支持平滑收起；宽度与折叠状态分别持久化在 `localStorage` 键 `gulei-ops:sidebar-width` 与 `gulei-ops:sidebar-collapsed`，各分组的折叠状态持久化在 `gulei-ops:collapsed-groups`。
+- 左侧侧边栏操作区提供并排的「新建工作区」与「分组」入口（点击「分组」打开 `CreateGroupModal.vue`，支持输入新分组名或点选已有分组并勾选多个工作区一键批量归组）；工作区列表默认在未配置任何分组时保持简洁平铺（通过 `src/utils/usePointerReorder.ts` 支持实时拖拽排序）；一旦存在至少一个命名分组即切换为可折叠分组视图（命名分组按在 `workspaces.json` 中的首次出现顺序排列，未分组项归入底部「未分组」区块），通过 `src/utils/useGroupedSidebarDrag.ts` 支持同组排序、跨组精准插位、拖入折叠组（悬停 450ms 自动展开）、拖到底部虚线区移出分组与整组拖拽调序，同时在分组标题栏提供新建到此分组、重命名（含同名合并提示）与解散分组入口；搜索框同步匹配名称、分组与 SSH 主机并在搜索时自动临时展开命中分组；分节栏右侧提供一键全部展开/折叠（有分组时）与手动刷新按钮，点击刷新并行重载 `workspaces.json` 与 `~/.ssh/config` 并弹出轻量 Toast，且不影响已打开的工作区会话。
 - 全局快捷键：`Cmd+B` 切换侧边栏，`Cmd+N` 打开新建工作区弹窗，`Cmd+W` 触发当前活动工作区标签的关闭二次确认（无已打开标签时不关闭窗口；关闭窗口改用 `Cmd+Shift+W` 或 `Cmd+Q` 退出）；在终端聚焦时经 `attachCustomKeyEventHandler` 放行，不被终端吞掉。
 - 关闭工作区标签（`Cmd+W`、点击标签 `×` 或中键标签）始终弹出二次确认弹窗；关闭主窗口或退出应用（红绿灯、`Cmd+Shift+W`、`Cmd+Q`）仅在存在已打开的工作区标签时弹窗二次确认并列出受影响标签，无打开标签时直接关闭退出。确认弹窗打开时自动聚焦确认按钮，支持 `Enter` 确认与 `Esc` 取消，避免误触断开远程会话。
 
@@ -47,7 +47,7 @@
 - 顶栏与侧栏基准：`src/components/TopTabBar.vue`、`src/components/Sidebar.vue`
 - 分屏与终端基准：`src/components/SplitWorkspace.vue`、`src/components/TerminalPane.vue`
 - 监控与图表基准：`src/components/MonitorPane.vue`、`src/components/GpuMonitorCard.vue`、`src/components/SparklineChart.vue`
-- 弹窗与抽屉基准：`src/components/WorkspaceModal.vue`、`src/components/HostsDrawer.vue`、`src/components/DockerDetailDrawer.vue`
+- 弹窗与抽屉基准：`src/components/WorkspaceModal.vue`、`src/components/CreateGroupModal.vue`、`src/components/HostsDrawer.vue`、`src/components/DockerDetailDrawer.vue`
 
 交付界面改动前逐项复核：
 1. 无裸色值乱飘（复用 `tokens.css`），无 Emoji 充当图标；

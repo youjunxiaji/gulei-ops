@@ -42,10 +42,37 @@ pub struct PanelConfig {
 pub struct WorkspaceConfig {
     pub id: String,
     pub name: String,
+    #[serde(default)]
+    pub group: String,
     pub host_alias: String,
     #[serde(default)]
     pub last_used_at: u64,
     pub panels: Vec<PanelConfig>,
+}
+
+// 按传入 ID 顺序重排工作区，未列出的已有工作区按原相对顺序附在末尾。
+fn apply_workspace_order(
+    workspaces: Vec<WorkspaceConfig>,
+    workspace_ids: &[String],
+) -> Vec<WorkspaceConfig> {
+    let original_order: Vec<String> = workspaces.iter().map(|item| item.id.clone()).collect();
+    let mut by_id: HashMap<String, WorkspaceConfig> = workspaces
+        .into_iter()
+        .map(|item| (item.id.clone(), item))
+        .collect();
+
+    let mut reordered = Vec::with_capacity(original_order.len());
+    for id in workspace_ids {
+        if let Some(workspace) = by_id.remove(id) {
+            reordered.push(workspace);
+        }
+    }
+    for id in original_order {
+        if let Some(workspace) = by_id.remove(&id) {
+            reordered.push(workspace);
+        }
+    }
+    reordered
 }
 
 // 负责 workspaces.json 的线程安全读写与原子持久化。
@@ -76,6 +103,7 @@ impl WorkspaceStore {
         if workspace.id.trim().is_empty() {
             workspace.id = Uuid::new_v4().to_string();
         }
+        workspace.group = workspace.group.trim().to_string();
         for panel in &mut workspace.panels {
             if panel.id.trim().is_empty() {
                 panel.id = Uuid::new_v4().to_string();
@@ -131,26 +159,104 @@ impl WorkspaceStore {
     pub fn reorder(&self, workspace_ids: &[String]) -> Result<Vec<WorkspaceConfig>, String> {
         let _guard = self.lock.lock().map_err(|_| "工作区存储锁异常".to_string())?;
         let workspaces = self.read_unlocked()?;
-        let original_order: Vec<String> = workspaces.iter().map(|item| item.id.clone()).collect();
-        let mut by_id: HashMap<String, WorkspaceConfig> = workspaces
-            .into_iter()
-            .map(|item| (item.id.clone(), item))
-            .collect();
-
-        let mut reordered = Vec::with_capacity(original_order.len());
-        for id in workspace_ids {
-            if let Some(workspace) = by_id.remove(id) {
-                reordered.push(workspace);
-            }
-        }
-        for id in original_order {
-            if let Some(workspace) = by_id.remove(&id) {
-                reordered.push(workspace);
-            }
-        }
-
+        let reordered = apply_workspace_order(workspaces, workspace_ids);
         self.write_unlocked(&reordered)?;
         Ok(reordered)
+    }
+
+    // 原子更新单个工作区的所属分组并按传入 ID 顺序重排，空分组名表示移至未分组。
+    pub fn move_to_group(
+        &self,
+        workspace_id: &str,
+        group: &str,
+        workspace_ids: &[String],
+    ) -> Result<Vec<WorkspaceConfig>, String> {
+        let _guard = self.lock.lock().map_err(|_| "工作区存储锁异常".to_string())?;
+        let mut workspaces = self.read_unlocked()?;
+        let target_group = group.trim().to_string();
+
+        let target = workspaces
+            .iter_mut()
+            .find(|item| item.id == workspace_id)
+            .ok_or_else(|| format!("未找到工作区: {workspace_id}"))?;
+        target.group = target_group;
+
+        let reordered = apply_workspace_order(workspaces, workspace_ids);
+        self.write_unlocked(&reordered)?;
+        Ok(reordered)
+    }
+
+    // 批量重命名工作区分组；目标名称为空时解散分组（移回未分组），目标名称已存在时合并至目标分组。
+    pub fn rename_group(
+        &self,
+        old_group: &str,
+        new_group: &str,
+    ) -> Result<Vec<WorkspaceConfig>, String> {
+        let source = old_group.trim();
+        if source.is_empty() {
+            return Err("原分组名称不能为空".to_string());
+        }
+        let target = new_group.trim();
+
+        let _guard = self.lock.lock().map_err(|_| "工作区存储锁异常".to_string())?;
+        let mut workspaces = self.read_unlocked()?;
+        if source == target {
+            return Ok(workspaces);
+        }
+
+        let mut changed = false;
+        for workspace in &mut workspaces {
+            if workspace.group.trim() == source {
+                workspace.group = target.to_string();
+                changed = true;
+            }
+        }
+
+        if changed {
+            self.write_unlocked(&workspaces)?;
+        }
+        Ok(workspaces)
+    }
+
+    // 批量将指定 ID 的工作区归入目标分组（单次原子写盘），分组名不能为空。
+    pub fn assign_group(
+        &self,
+        group: &str,
+        workspace_ids: &[String],
+    ) -> Result<Vec<WorkspaceConfig>, String> {
+        let target = group.trim();
+        if target.is_empty() {
+            return Err("分组名称不能为空".to_string());
+        }
+        if workspace_ids.is_empty() {
+            return Err("请至少选择一个工作区".to_string());
+        }
+
+        let _guard = self.lock.lock().map_err(|_| "工作区存储锁异常".to_string())?;
+        let mut workspaces = self.read_unlocked()?;
+        let id_set: std::collections::HashSet<&str> =
+            workspace_ids.iter().map(String::as_str).collect();
+
+        let mut matched_count = 0usize;
+        let mut changed = false;
+        for workspace in &mut workspaces {
+            if id_set.contains(workspace.id.as_str()) {
+                matched_count += 1;
+                if workspace.group != target {
+                    workspace.group = target.to_string();
+                    changed = true;
+                }
+            }
+        }
+
+        if matched_count == 0 {
+            return Err("未找到匹配的工作区".to_string());
+        }
+
+        if changed {
+            self.write_unlocked(&workspaces)?;
+        }
+        Ok(workspaces)
     }
 
     // 更新指定工作区的最近使用时间戳（毫秒）并返回最新配置。
@@ -234,6 +340,7 @@ mod tests {
         WorkspaceConfig {
             id: id.to_string(),
             name: "198 生产集群".to_string(),
+            group: String::new(),
             host_alias: "198".to_string(),
             last_used_at: 0,
             panels: vec![
@@ -348,6 +455,102 @@ mod tests {
         let persisted = store.list().unwrap();
         let persisted_ids: Vec<&str> = persisted.iter().map(|item| item.id.as_str()).collect();
         assert_eq!(persisted_ids, vec!["ws-c", "ws-a", "ws-b"]);
+
+        if let Some(parent) = path.parent() {
+            let _ = fs::remove_dir_all(parent);
+        }
+    }
+
+    #[test]
+    fn deserializes_legacy_workspace_without_group_and_trims_group_on_save() {
+        let legacy_json = r#"{
+            "id": "ws-legacy",
+            "name": "旧版工作区",
+            "hostAlias": "198",
+            "panels": []
+        }"#;
+        let parsed: WorkspaceConfig = serde_json::from_str(legacy_json).unwrap();
+        assert_eq!(parsed.group, "");
+        assert_eq!(parsed.last_used_at, 0);
+
+        let path = temp_store_path("group-trim");
+        let store = WorkspaceStore::new(path.clone());
+        let mut ws = sample_workspace("ws-g1");
+        ws.group = "  公司内网  ".to_string();
+
+        let saved = store.save(ws).unwrap();
+        assert_eq!(saved.group, "公司内网");
+
+        let serialized = serde_json::to_value(&saved).unwrap();
+        assert_eq!(serialized["group"], "公司内网");
+        assert_eq!(serialized["hostAlias"], "198");
+
+        if let Some(parent) = path.parent() {
+            let _ = fs::remove_dir_all(parent);
+        }
+    }
+
+    #[test]
+    fn moves_workspace_between_groups_and_renames_or_ungroups_atomically() {
+        let path = temp_store_path("groups");
+        let store = WorkspaceStore::new(path.clone());
+
+        let mut ws_a = sample_workspace("ws-a");
+        ws_a.group = "公司内网".to_string();
+        let mut ws_b = sample_workspace("ws-b");
+        ws_b.group = "公司内网".to_string();
+        let mut ws_c = sample_workspace("ws-c");
+        ws_c.group = "个人公网".to_string();
+
+        store.save(ws_a).unwrap();
+        store.save(ws_b).unwrap();
+        store.save(ws_c).unwrap();
+
+        // 跨组移动并同时调整顺序。
+        let moved = store
+            .move_to_group(
+                "ws-b",
+                " 个人公网 ",
+                &["ws-a".to_string(), "ws-b".to_string(), "ws-c".to_string()],
+            )
+            .unwrap();
+        assert_eq!(moved[1].id, "ws-b");
+        assert_eq!(moved[1].group, "个人公网");
+
+        // 不存在的工作区应返回错误。
+        assert!(store.move_to_group("ws-missing", "测试", &[]).is_err());
+
+        // 重命名分组批量更新匹配工作区。
+        let renamed = store.rename_group("个人公网", " 外部服务器 ").unwrap();
+        assert_eq!(renamed[0].group, "公司内网");
+        assert_eq!(renamed[1].group, "外部服务器");
+        assert_eq!(renamed[2].group, "外部服务器");
+
+        // 重命名到已有分组名时自动合并。
+        let merged = store.rename_group("外部服务器", "公司内网").unwrap();
+        assert!(merged.iter().all(|item| item.group == "公司内网"));
+
+        // 目标名称为空时解散分组，成员全部回到未分组。
+        let ungrouped = store.rename_group("公司内网", "   ").unwrap();
+        assert!(ungrouped.iter().all(|item| item.group.is_empty()));
+
+        // 空原分组名应拒绝操作。
+        assert!(store.rename_group("  ", "新分组").is_err());
+
+        // 批量将多个工作区分配至新分组。
+        let assigned = store
+            .assign_group(" 公司内网 ", &["ws-a".to_string(), "ws-c".to_string()])
+            .unwrap();
+        assert_eq!(assigned[0].group, "公司内网");
+        assert_eq!(assigned[1].group, "");
+        assert_eq!(assigned[2].group, "公司内网");
+
+        // 空分组名、空列表或无匹配 ID 均应返回错误。
+        assert!(store.assign_group("  ", &["ws-a".to_string()]).is_err());
+        assert!(store.assign_group("测试组", &[]).is_err());
+        assert!(store
+            .assign_group("测试组", &["ws-missing".to_string()])
+            .is_err());
 
         if let Some(parent) = path.parent() {
             let _ = fs::remove_dir_all(parent);

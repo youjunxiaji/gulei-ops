@@ -1,21 +1,31 @@
 import { computed, reactive } from 'vue';
 import {
+    assignWorkspaceGroup as apiAssignWorkspaceGroup,
     clearHostPassphrase as apiClearHostPassphrase,
     confirmCloseApp as apiConfirmCloseApp,
     deleteWorkspace as apiDeleteWorkspace,
     listSshHosts as apiListSshHosts,
     listWorkspaces as apiListWorkspaces,
+    moveWorkspaceToGroup as apiMoveWorkspaceToGroup,
+    renameWorkspaceGroup as apiRenameWorkspaceGroup,
     reorderWorkspaces as apiReorderWorkspaces,
     saveWorkspace as apiSaveWorkspace,
     touchWorkspace as apiTouchWorkspace,
     updatePanelRatios as apiUpdatePanelRatios,
 } from '../services/tauriApi';
 import { CloseRequestKind, SshHostConfig, WorkspaceConfig } from '../types/ops';
-import { ToastNotice, ToastTone, WorkspaceModalMode } from '../types/ui';
+import {
+    ToastNotice,
+    ToastTone,
+    UNGROUPED_GROUP_KEY,
+    WorkspaceGroupSection,
+    WorkspaceModalMode,
+} from '../types/ui';
 import { createUniqueId, normalizePanelsRatios, parseErrorPayload } from '../utils/format';
 
 const SIDEBAR_STORAGE_KEY = 'gulei-ops:sidebar-collapsed';
 const SIDEBAR_WIDTH_STORAGE_KEY = 'gulei-ops:sidebar-width';
+const COLLAPSED_GROUPS_STORAGE_KEY = 'gulei-ops:collapsed-groups';
 export const SIDEBAR_DEFAULT_WIDTH = 236;
 export const SIDEBAR_MIN_WIDTH = 180;
 export const SIDEBAR_MAX_WIDTH = 460;
@@ -78,6 +88,68 @@ const writeStoredSidebarWidth = (width: number): void => {
     }
 };
 
+const readStoredCollapsedGroups = (): string[] => {
+    try {
+        const raw = window.localStorage.getItem(COLLAPSED_GROUPS_STORAGE_KEY);
+        if (!raw) {
+            return [];
+        }
+        const parsed: unknown = JSON.parse(raw);
+        if (!Array.isArray(parsed)) {
+            return [];
+        }
+        return Array.from(
+            new Set(
+                parsed.filter((item): item is string => typeof item === 'string' && item.length > 0),
+            ),
+        );
+    } catch {
+        return [];
+    }
+};
+
+const writeStoredCollapsedGroups = (groupKeys: string[]): void => {
+    try {
+        window.localStorage.setItem(COLLAPSED_GROUPS_STORAGE_KEY, JSON.stringify(groupKeys));
+    } catch {
+        // 忽略受限环境下的本地存储写入异常
+    }
+};
+
+const normalizeWorkspaceItem = (workspace: WorkspaceConfig): WorkspaceConfig => ({
+    ...workspace,
+    group: typeof workspace.group === 'string' ? workspace.group.trim() : '',
+    panels: normalizePanelsRatios(workspace.panels),
+});
+
+// 按传入全量 ID 顺序重排工作区，未列出的工作区保持原相对顺序附在末尾
+const applyFullWorkspaceOrder = (
+    current: WorkspaceConfig[],
+    orderedIds: string[],
+): WorkspaceConfig[] => {
+    const byId = new Map<string, WorkspaceConfig>();
+    current.forEach((workspace) => {
+        byId.set(workspace.id, workspace);
+    });
+
+    const next: WorkspaceConfig[] = [];
+    orderedIds.forEach((id) => {
+        const matched = byId.get(id);
+        if (matched) {
+            next.push(matched);
+            byId.delete(id);
+        }
+    });
+    current.forEach((workspace) => {
+        const remaining = byId.get(workspace.id);
+        if (remaining) {
+            next.push(remaining);
+            byId.delete(workspace.id);
+        }
+    });
+    return next;
+};
+
 // 将完整或筛选子集的新 ID 顺序映射回完整工作区数组，保持未参与重排的条目原位不动
 const applySubsetOrder = (
     current: WorkspaceConfig[],
@@ -116,10 +188,12 @@ interface WorkspaceStoreState {
     activeWorkspaceId: string | null;
     sidebarCollapsed: boolean;
     sidebarWidth: number;
+    collapsedGroups: string[];
     activePanelId: string | null;
     searchQuery: string;
     editingWorkspace: WorkspaceConfig | null;
     presetHostAlias: string | null;
+    presetGroup: string;
     workspaceModalOpen: boolean;
     workspaceModalMode: WorkspaceModalMode;
     hostsDrawerOpen: boolean;
@@ -129,10 +203,14 @@ interface WorkspaceStoreState {
     deleteCandidate: WorkspaceConfig | null;
     closeTabCandidate: WorkspaceConfig | null;
     closeAppCandidate: CloseRequestKind | null;
+    renameGroupCandidate: string | null;
+    ungroupCandidate: string | null;
+    createGroupModalOpen: boolean;
     loading: boolean;
     refreshing: boolean;
     hostsLoading: boolean;
     savingWorkspace: boolean;
+    savingGroupAction: boolean;
     deletingWorkspace: boolean;
     closingApp: boolean;
     errorBanner: string | null;
@@ -146,10 +224,12 @@ const state = reactive<WorkspaceStoreState>({
     activeWorkspaceId: null,
     sidebarCollapsed: readStoredSidebarCollapsed(),
     sidebarWidth: readStoredSidebarWidth(),
+    collapsedGroups: readStoredCollapsedGroups(),
     activePanelId: null,
     searchQuery: '',
     editingWorkspace: null,
     presetHostAlias: null,
+    presetGroup: '',
     workspaceModalOpen: false,
     workspaceModalMode: WorkspaceModalMode.Create,
     hostsDrawerOpen: false,
@@ -159,10 +239,14 @@ const state = reactive<WorkspaceStoreState>({
     deleteCandidate: null,
     closeTabCandidate: null,
     closeAppCandidate: null,
+    renameGroupCandidate: null,
+    ungroupCandidate: null,
+    createGroupModalOpen: false,
     loading: false,
     refreshing: false,
     hostsLoading: false,
     savingWorkspace: false,
+    savingGroupAction: false,
     deletingWorkspace: false,
     closingApp: false,
     errorBanner: null,
@@ -186,6 +270,21 @@ const activeWorkspace = computed<WorkspaceConfig | null>(() => {
     return state.workspaces.find((ws) => ws.id === state.activeWorkspaceId) ?? null;
 });
 
+const groupNames = computed<string[]>(() => {
+    const names: string[] = [];
+    const seen = new Set<string>();
+    state.workspaces.forEach((ws) => {
+        const group = ws.group.trim();
+        if (group && !seen.has(group)) {
+            seen.add(group);
+            names.push(group);
+        }
+    });
+    return names;
+});
+
+const hasGroups = computed<boolean>(() => groupNames.value.length > 0);
+
 const filteredWorkspaces = computed<WorkspaceConfig[]>(() => {
     const query = state.searchQuery.trim().toLowerCase();
     if (!query) {
@@ -193,8 +292,75 @@ const filteredWorkspaces = computed<WorkspaceConfig[]>(() => {
     }
     return state.workspaces.filter(
         (ws) =>
-            ws.name.toLowerCase().includes(query) || ws.hostAlias.toLowerCase().includes(query),
+            ws.name.toLowerCase().includes(query) ||
+            ws.hostAlias.toLowerCase().includes(query) ||
+            ws.group.toLowerCase().includes(query),
     );
+});
+
+const groupedSections = computed<WorkspaceGroupSection[]>(() => {
+    if (!hasGroups.value) {
+        return [];
+    }
+
+    const openIdSet = new Set(state.openWorkspaceIds);
+    const hasQuery = state.searchQuery.trim().length > 0;
+    const filteredIds = new Set(filteredWorkspaces.value.map((ws) => ws.id));
+
+    const totalByKey = new Map<string, number>();
+    const openByKey = new Map<string, number>();
+    const visibleByKey = new Map<string, WorkspaceConfig[]>();
+
+    state.workspaces.forEach((ws) => {
+        const key = ws.group.trim() || UNGROUPED_GROUP_KEY;
+        totalByKey.set(key, (totalByKey.get(key) ?? 0) + 1);
+        if (openIdSet.has(ws.id)) {
+            openByKey.set(key, (openByKey.get(key) ?? 0) + 1);
+        }
+        if (filteredIds.has(ws.id)) {
+            const list = visibleByKey.get(key) ?? [];
+            list.push(ws);
+            visibleByKey.set(key, list);
+        }
+    });
+
+    const sections: WorkspaceGroupSection[] = [];
+    groupNames.value.forEach((groupName) => {
+        const visibleList = visibleByKey.get(groupName) ?? [];
+        if (hasQuery && visibleList.length === 0) {
+            return;
+        }
+        sections.push({
+            key: groupName,
+            name: groupName,
+            isUngrouped: false,
+            workspaces: visibleList,
+            totalCount: totalByKey.get(groupName) ?? visibleList.length,
+            openCount: openByKey.get(groupName) ?? 0,
+        });
+    });
+
+    const ungroupedVisible = visibleByKey.get(UNGROUPED_GROUP_KEY) ?? [];
+    const ungroupedTotal = totalByKey.get(UNGROUPED_GROUP_KEY) ?? 0;
+    if (ungroupedTotal > 0 && (!hasQuery || ungroupedVisible.length > 0)) {
+        sections.push({
+            key: UNGROUPED_GROUP_KEY,
+            name: '未分组',
+            isUngrouped: true,
+            workspaces: ungroupedVisible,
+            totalCount: ungroupedTotal,
+            openCount: openByKey.get(UNGROUPED_GROUP_KEY) ?? 0,
+        });
+    }
+
+    return sections;
+});
+
+const allGroupsCollapsed = computed<boolean>(() => {
+    if (groupedSections.value.length === 0) {
+        return false;
+    }
+    return groupedSections.value.every((section) => state.collapsedGroups.includes(section.key));
 });
 
 const dismissErrorBanner = (): void => {
@@ -274,11 +440,11 @@ const refreshHosts = async (): Promise<void> => {
 };
 
 const applyLoadedConfig = (hosts: SshHostConfig[], workspaces: WorkspaceConfig[]): void => {
-    const normalizedWorkspaces = workspaces.map((ws) => ({
-        ...ws,
-        panels: normalizePanelsRatios(ws.panels),
-    }));
+    const normalizedWorkspaces = workspaces.map(normalizeWorkspaceItem);
     const validIds = new Set(normalizedWorkspaces.map((ws) => ws.id));
+    const validGroups = new Set(
+        normalizedWorkspaces.map((ws) => ws.group).filter((group) => group.length > 0),
+    );
 
     state.hosts = hosts;
     state.workspaces = normalizedWorkspaces;
@@ -318,6 +484,12 @@ const applyLoadedConfig = (hosts: SshHostConfig[], workspaces: WorkspaceConfig[]
     if (state.closeTabCandidate) {
         state.closeTabCandidate =
             normalizedWorkspaces.find((ws) => ws.id === state.closeTabCandidate?.id) ?? null;
+    }
+    if (state.renameGroupCandidate && !validGroups.has(state.renameGroupCandidate)) {
+        state.renameGroupCandidate = null;
+    }
+    if (state.ungroupCandidate && !validGroups.has(state.ungroupCandidate)) {
+        state.ungroupCandidate = null;
     }
 };
 
@@ -411,22 +583,21 @@ const saveWorkspace = async (workspace: WorkspaceConfig): Promise<WorkspaceConfi
     state.savingWorkspace = true;
     state.errorBanner = null;
     try {
-        const payload: WorkspaceConfig = {
-            ...workspace,
-            panels: normalizePanelsRatios(workspace.panels),
-        };
+        const payload: WorkspaceConfig = normalizeWorkspaceItem(workspace);
         const existed = state.workspaces.some((ws) => ws.id === payload.id);
         const saved = await apiSaveWorkspace(payload);
-        const normalizedSaved: WorkspaceConfig = {
-            ...saved,
-            panels: normalizePanelsRatios(saved.panels),
-        };
+        const normalizedSaved = normalizeWorkspaceItem(saved);
 
         const index = state.workspaces.findIndex((ws) => ws.id === normalizedSaved.id);
         if (index >= 0) {
             state.workspaces.splice(index, 1, normalizedSaved);
         } else {
             state.workspaces.push(normalizedSaved);
+        }
+
+        const targetGroupKey = normalizedSaved.group || UNGROUPED_GROUP_KEY;
+        if (!existed && state.collapsedGroups.includes(targetGroupKey)) {
+            setGroupCollapsed(targetGroupKey, false);
         }
 
         if (!existed) {
@@ -450,6 +621,7 @@ const duplicateWorkspace = async (workspace: WorkspaceConfig): Promise<void> => 
     const cloned: WorkspaceConfig = {
         id: createUniqueId('ws'),
         name: `${workspace.name} 副本`,
+        group: workspace.group,
         hostAlias: workspace.hostAlias,
         lastUsedAt: 0,
         panels: normalizePanelsRatios(
@@ -463,10 +635,7 @@ const duplicateWorkspace = async (workspace: WorkspaceConfig): Promise<void> => 
     state.errorBanner = null;
     try {
         const saved = await apiSaveWorkspace(cloned);
-        state.workspaces.push({
-            ...saved,
-            panels: normalizePanelsRatios(saved.panels),
-        });
+        state.workspaces.push(normalizeWorkspaceItem(saved));
     } catch (error) {
         const parsed = parseErrorPayload(error);
         setErrorBanner(`复制工作区失败：${parsed.message}`);
@@ -627,16 +796,287 @@ const reorderWorkspaces = async (orderedIds: string[]): Promise<void> => {
         if (seq !== reorderRequestSeq) {
             return;
         }
-        state.workspaces = persisted.map((workspace) => ({
-            ...workspace,
-            panels: normalizePanelsRatios(workspace.panels),
-        }));
+        state.workspaces = persisted.map(normalizeWorkspaceItem);
     } catch (error) {
         if (seq === reorderRequestSeq) {
             state.workspaces = previous;
         }
         const parsed = parseErrorPayload(error);
         setErrorBanner(`保存工作区排序失败：${parsed.message}`);
+    }
+};
+
+const moveWorkspaceAndReorder = async (
+    workspaceId: string,
+    targetGroup: string,
+    orderedIds: string[],
+): Promise<void> => {
+    const normalizedGroup = targetGroup.trim();
+    const previous = state.workspaces.map((ws) => ({ ...ws }));
+    const targetWorkspace = previous.find((ws) => ws.id === workspaceId);
+    if (!targetWorkspace) {
+        return;
+    }
+
+    const updatedList = previous.map((ws) =>
+        ws.id === workspaceId ? { ...ws, group: normalizedGroup } : ws,
+    );
+    const next = applyFullWorkspaceOrder(updatedList, orderedIds);
+
+    const groupChanged = targetWorkspace.group !== normalizedGroup;
+    const orderChanged = next.some((workspace, index) => workspace.id !== previous[index]?.id);
+    if (!groupChanged && !orderChanged) {
+        return;
+    }
+
+    state.workspaces = next;
+    state.errorBanner = null;
+    const seq = ++reorderRequestSeq;
+
+    try {
+        const persisted = await apiMoveWorkspaceToGroup(
+            workspaceId,
+            normalizedGroup,
+            next.map((workspace) => workspace.id),
+        );
+        if (seq !== reorderRequestSeq) {
+            return;
+        }
+        state.workspaces = persisted.map(normalizeWorkspaceItem);
+        if (groupChanged) {
+            const groupLabel = normalizedGroup || '未分组';
+            const targetKey = normalizedGroup || UNGROUPED_GROUP_KEY;
+            if (state.collapsedGroups.includes(targetKey)) {
+                showToast(`已移至「${groupLabel}」`, ToastTone.Info);
+            }
+        }
+    } catch (error) {
+        if (seq === reorderRequestSeq) {
+            state.workspaces = previous;
+        }
+        const parsed = parseErrorPayload(error);
+        setErrorBanner(`调整工作区分组失败：${parsed.message}`);
+    }
+};
+
+const reorderGroups = async (orderedGroupNames: string[]): Promise<void> => {
+    const seen = new Set<string>();
+    const finalGroupOrder: string[] = [];
+    orderedGroupNames.forEach((name) => {
+        const trimmed = name.trim();
+        if (trimmed && groupNames.value.includes(trimmed) && !seen.has(trimmed)) {
+            seen.add(trimmed);
+            finalGroupOrder.push(trimmed);
+        }
+    });
+    groupNames.value.forEach((name) => {
+        if (!seen.has(name)) {
+            seen.add(name);
+            finalGroupOrder.push(name);
+        }
+    });
+
+    const orderedIds: string[] = [];
+    finalGroupOrder.forEach((groupName) => {
+        state.workspaces.forEach((ws) => {
+            if (ws.group === groupName) {
+                orderedIds.push(ws.id);
+            }
+        });
+    });
+    state.workspaces.forEach((ws) => {
+        if (!ws.group) {
+            orderedIds.push(ws.id);
+        }
+    });
+
+    await reorderWorkspaces(orderedIds);
+};
+
+const isGroupCollapsed = (groupKey: string): boolean => {
+    if (state.searchQuery.trim().length > 0) {
+        return false;
+    }
+    return state.collapsedGroups.includes(groupKey);
+};
+
+const setGroupCollapsed = (groupKey: string, collapsed: boolean): void => {
+    const exists = state.collapsedGroups.includes(groupKey);
+    if (collapsed && !exists) {
+        state.collapsedGroups = [...state.collapsedGroups, groupKey];
+        writeStoredCollapsedGroups(state.collapsedGroups);
+    } else if (!collapsed && exists) {
+        state.collapsedGroups = state.collapsedGroups.filter((key) => key !== groupKey);
+        writeStoredCollapsedGroups(state.collapsedGroups);
+    }
+};
+
+const toggleGroupCollapsed = (groupKey: string): void => {
+    const currentlyCollapsed = state.collapsedGroups.includes(groupKey);
+    setGroupCollapsed(groupKey, !currentlyCollapsed);
+};
+
+const setAllGroupsCollapsed = (collapsed: boolean): void => {
+    if (!collapsed) {
+        state.collapsedGroups = [];
+        writeStoredCollapsedGroups([]);
+        return;
+    }
+    const keys = [...groupNames.value];
+    if (state.workspaces.some((ws) => !ws.group)) {
+        keys.push(UNGROUPED_GROUP_KEY);
+    }
+    state.collapsedGroups = keys;
+    writeStoredCollapsedGroups(keys);
+};
+
+const getGroupWorkspaceCount = (groupName: string): number =>
+    state.workspaces.filter((ws) => ws.group === groupName).length;
+
+const requestRenameGroup = (groupName: string): void => {
+    if (!groupName.trim()) {
+        return;
+    }
+    state.renameGroupCandidate = groupName;
+};
+
+const cancelRenameGroup = (): void => {
+    if (state.savingGroupAction) {
+        return;
+    }
+    state.renameGroupCandidate = null;
+};
+
+const confirmRenameGroup = async (newGroupName: string): Promise<boolean> => {
+    const oldGroup = state.renameGroupCandidate;
+    const trimmedTarget = newGroupName.trim();
+    if (!oldGroup || !trimmedTarget || state.savingGroupAction) {
+        return false;
+    }
+    if (oldGroup === trimmedTarget) {
+        state.renameGroupCandidate = null;
+        return true;
+    }
+
+    const willMerge = groupNames.value.includes(trimmedTarget);
+    state.savingGroupAction = true;
+    state.errorBanner = null;
+    try {
+        const updated = await apiRenameWorkspaceGroup(oldGroup, trimmedTarget);
+        state.workspaces = updated.map(normalizeWorkspaceItem);
+
+        const wasCollapsed = state.collapsedGroups.includes(oldGroup);
+        if (wasCollapsed) {
+            const nextCollapsed = state.collapsedGroups.filter((key) => key !== oldGroup);
+            if (!willMerge && !nextCollapsed.includes(trimmedTarget)) {
+                nextCollapsed.push(trimmedTarget);
+            }
+            state.collapsedGroups = nextCollapsed;
+            writeStoredCollapsedGroups(nextCollapsed);
+        }
+
+        state.renameGroupCandidate = null;
+        showToast(
+            willMerge
+                ? `已将分组「${oldGroup}」合并到「${trimmedTarget}」`
+                : `已将分组重命名为「${trimmedTarget}」`,
+            ToastTone.Success,
+        );
+        return true;
+    } catch (error) {
+        const parsed = parseErrorPayload(error);
+        setErrorBanner(`重命名分组失败：${parsed.message}`);
+        return false;
+    } finally {
+        state.savingGroupAction = false;
+    }
+};
+
+const requestUngroup = (groupName: string): void => {
+    if (!groupName.trim()) {
+        return;
+    }
+    state.ungroupCandidate = groupName;
+};
+
+const cancelUngroup = (): void => {
+    if (state.savingGroupAction) {
+        return;
+    }
+    state.ungroupCandidate = null;
+};
+
+const confirmUngroup = async (): Promise<void> => {
+    const targetGroup = state.ungroupCandidate;
+    if (!targetGroup || state.savingGroupAction) {
+        return;
+    }
+    state.savingGroupAction = true;
+    state.errorBanner = null;
+    try {
+        const updated = await apiRenameWorkspaceGroup(targetGroup, '');
+        state.workspaces = updated.map(normalizeWorkspaceItem);
+
+        if (state.collapsedGroups.includes(targetGroup)) {
+            state.collapsedGroups = state.collapsedGroups.filter((key) => key !== targetGroup);
+            writeStoredCollapsedGroups(state.collapsedGroups);
+        }
+
+        state.ungroupCandidate = null;
+        showToast(`已解散分组「${targetGroup}」，工作区已移至未分组`, ToastTone.Info);
+    } catch (error) {
+        const parsed = parseErrorPayload(error);
+        setErrorBanner(`解散分组失败：${parsed.message}`);
+    } finally {
+        state.savingGroupAction = false;
+    }
+};
+
+const openCreateGroupModal = (): void => {
+    state.createGroupModalOpen = true;
+};
+
+const closeCreateGroupModal = (): void => {
+    if (state.savingGroupAction) {
+        return;
+    }
+    state.createGroupModalOpen = false;
+};
+
+const assignWorkspacesToGroup = async (
+    groupName: string,
+    workspaceIds: string[],
+): Promise<boolean> => {
+    const trimmedGroup = groupName.trim();
+    if (!trimmedGroup || workspaceIds.length === 0 || state.savingGroupAction) {
+        return false;
+    }
+
+    const existedGroup = groupNames.value.includes(trimmedGroup);
+    state.savingGroupAction = true;
+    state.errorBanner = null;
+    try {
+        const updated = await apiAssignWorkspaceGroup(trimmedGroup, workspaceIds);
+        state.workspaces = updated.map(normalizeWorkspaceItem);
+
+        if (state.collapsedGroups.includes(trimmedGroup)) {
+            setGroupCollapsed(trimmedGroup, false);
+        }
+
+        state.createGroupModalOpen = false;
+        showToast(
+            existedGroup
+                ? `已将 ${workspaceIds.length} 个工作区加入分组「${trimmedGroup}」`
+                : `已创建分组「${trimmedGroup}」（${workspaceIds.length} 个工作区）`,
+            ToastTone.Success,
+        );
+        return true;
+    } catch (error) {
+        const parsed = parseErrorPayload(error);
+        setErrorBanner(`分配工作区分组失败：${parsed.message}`);
+        return false;
+    } finally {
+        state.savingGroupAction = false;
     }
 };
 
@@ -667,10 +1107,11 @@ const triggerWorkspaceReconnect = (workspaceId: string): void => {
     state.reconnectTokens[workspaceId] = (state.reconnectTokens[workspaceId] ?? 0) + 1;
 };
 
-const openCreateWorkspaceModal = (hostAlias: string | null = null): void => {
+const openCreateWorkspaceModal = (hostAlias: string | null = null, group = ''): void => {
     state.workspaceModalMode = WorkspaceModalMode.Create;
     state.editingWorkspace = null;
     state.presetHostAlias = hostAlias;
+    state.presetGroup = group.trim();
     state.workspaceModalOpen = true;
 };
 
@@ -681,6 +1122,7 @@ const openEditWorkspaceModal = (workspace: WorkspaceConfig): void => {
         panels: workspace.panels.map((panel) => ({ ...panel })),
     };
     state.presetHostAlias = null;
+    state.presetGroup = '';
     state.workspaceModalOpen = true;
 };
 
@@ -688,6 +1130,7 @@ const closeWorkspaceModal = (): void => {
     state.workspaceModalOpen = false;
     state.editingWorkspace = null;
     state.presetHostAlias = null;
+    state.presetGroup = '';
 };
 
 const openHostsDrawer = (): void => {
@@ -702,7 +1145,11 @@ export const workspaceStore = {
     state,
     openWorkspaces,
     activeWorkspace,
+    groupNames,
+    hasGroups,
     filteredWorkspaces,
+    groupedSections,
+    allGroupsCollapsed,
     init,
     refreshAll,
     refreshHosts,
@@ -722,6 +1169,22 @@ export const workspaceStore = {
     confirmCloseApp,
     updateRatiosDebounced,
     reorderWorkspaces,
+    moveWorkspaceAndReorder,
+    reorderGroups,
+    isGroupCollapsed,
+    setGroupCollapsed,
+    toggleGroupCollapsed,
+    setAllGroupsCollapsed,
+    getGroupWorkspaceCount,
+    requestRenameGroup,
+    cancelRenameGroup,
+    confirmRenameGroup,
+    requestUngroup,
+    cancelUngroup,
+    confirmUngroup,
+    openCreateGroupModal,
+    closeCreateGroupModal,
+    assignWorkspacesToGroup,
     toggleSidebar,
     setSidebarWidth,
     resetSidebarWidth,

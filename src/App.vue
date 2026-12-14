@@ -6,6 +6,8 @@ import {
     AlertCircle,
     CheckCircle2,
     Command,
+    FolderMinus,
+    FolderPen,
     Info,
     LogOut,
     Plus,
@@ -14,6 +16,7 @@ import {
     Trash2,
     X,
 } from '@lucide/vue';
+import CreateGroupModal from './components/CreateGroupModal.vue';
 import HostsDrawer from './components/HostsDrawer.vue';
 import Sidebar from './components/Sidebar.vue';
 import SplitWorkspace from './components/SplitWorkspace.vue';
@@ -31,6 +34,9 @@ const naiveThemeOverrides = computed(() => getNaiveThemeOverrides(themeStore.the
 
 const closeTabConfirmBtnRef = ref<HTMLButtonElement | null>(null);
 const closeAppConfirmBtnRef = ref<HTMLButtonElement | null>(null);
+const renameGroupInputRef = ref<HTMLInputElement | null>(null);
+const ungroupConfirmBtnRef = ref<HTMLButtonElement | null>(null);
+const renameGroupInput = ref<string>('');
 
 const openWorkspaces = workspaceStore.openWorkspaces;
 const workspacesCount = computed(() => workspaceStore.state.workspaces.length);
@@ -42,14 +48,38 @@ const deletingWorkspace = computed(() => workspaceStore.state.deletingWorkspace)
 const closeTabCandidate = computed(() => workspaceStore.state.closeTabCandidate);
 const closeAppCandidate = computed(() => workspaceStore.state.closeAppCandidate);
 const closingApp = computed(() => workspaceStore.state.closingApp);
+const renameGroupCandidate = computed(() => workspaceStore.state.renameGroupCandidate);
+const ungroupCandidate = computed(() => workspaceStore.state.ungroupCandidate);
+const savingGroupAction = computed(() => workspaceStore.state.savingGroupAction);
 const hostsCount = computed(() => workspaceStore.state.hosts.length);
+
+const renameGroupCount = computed<number>(() =>
+    renameGroupCandidate.value
+        ? workspaceStore.getGroupWorkspaceCount(renameGroupCandidate.value)
+        : 0,
+);
+const ungroupCount = computed<number>(() =>
+    ungroupCandidate.value ? workspaceStore.getGroupWorkspaceCount(ungroupCandidate.value) : 0,
+);
+const renameGroupTargetTrimmed = computed<string>(() => renameGroupInput.value.trim());
+const renameGroupWillMerge = computed<boolean>(() => {
+    const oldName = renameGroupCandidate.value;
+    const target = renameGroupTargetTrimmed.value;
+    if (!oldName || !target || target === oldName) {
+        return false;
+    }
+    return workspaceStore.groupNames.value.includes(target);
+});
 
 const hasBlockingDialog = computed<boolean>(
     () =>
         workspaceStore.state.workspaceModalOpen ||
+        workspaceStore.state.createGroupModalOpen ||
         Boolean(deleteCandidate.value) ||
         Boolean(closeTabCandidate.value) ||
-        Boolean(closeAppCandidate.value),
+        Boolean(closeAppCandidate.value) ||
+        Boolean(renameGroupCandidate.value) ||
+        Boolean(ungroupCandidate.value),
 );
 
 const handleCreateWorkspace = (): void => {
@@ -90,6 +120,25 @@ const handleConfirmCloseApp = (): void => {
     void workspaceStore.confirmCloseApp();
 };
 
+const handleCancelRenameGroup = (): void => {
+    workspaceStore.cancelRenameGroup();
+};
+
+const handleConfirmRenameGroup = (): void => {
+    if (!renameGroupTargetTrimmed.value || savingGroupAction.value) {
+        return;
+    }
+    void workspaceStore.confirmRenameGroup(renameGroupTargetTrimmed.value);
+};
+
+const handleCancelUngroup = (): void => {
+    workspaceStore.cancelUngroup();
+};
+
+const handleConfirmUngroup = (): void => {
+    void workspaceStore.confirmUngroup();
+};
+
 const handleGlobalKeyDown = (event: KeyboardEvent): void => {
     if (event.key === 'Escape') {
         if (closeAppCandidate.value && !closingApp.value) {
@@ -108,6 +157,18 @@ const handleGlobalKeyDown = (event: KeyboardEvent): void => {
             event.preventDefault();
             event.stopImmediatePropagation();
             workspaceStore.cancelDeleteWorkspace();
+            return;
+        }
+        if (renameGroupCandidate.value && !savingGroupAction.value) {
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            workspaceStore.cancelRenameGroup();
+            return;
+        }
+        if (ungroupCandidate.value && !savingGroupAction.value) {
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            workspaceStore.cancelUngroup();
             return;
         }
     }
@@ -144,6 +205,22 @@ watch(closeAppCandidate, async (candidate) => {
     if (candidate) {
         await nextTick();
         closeAppConfirmBtnRef.value?.focus();
+    }
+});
+
+watch(renameGroupCandidate, async (candidate) => {
+    if (candidate) {
+        renameGroupInput.value = candidate;
+        await nextTick();
+        renameGroupInputRef.value?.focus();
+        renameGroupInputRef.value?.select();
+    }
+});
+
+watch(ungroupCandidate, async (candidate) => {
+    if (candidate) {
+        await nextTick();
+        ungroupConfirmBtnRef.value?.focus();
     }
 });
 
@@ -275,6 +352,7 @@ onBeforeUnmount(() => {
         </div>
 
         <WorkspaceModal />
+        <CreateGroupModal />
         <HostsDrawer />
 
         <!-- 全局轻量操作反馈提示 -->
@@ -465,6 +543,137 @@ onBeforeUnmount(() => {
                             @click="handleConfirmDelete"
                         >
                             {{ deletingWorkspace ? '删除中...' : '确认删除' }}
+                        </button>
+                    </div>
+                </div>
+            </div>
+        </Teleport>
+
+        <!-- 重命名工作区分组弹窗 -->
+        <Teleport to="body">
+            <div
+                v-if="renameGroupCandidate"
+                class="confirm-backdrop"
+                role="presentation"
+                @mousedown.self="handleCancelRenameGroup"
+            >
+                <form
+                    class="confirm-dialog"
+                    role="dialog"
+                    aria-modal="true"
+                    aria-labelledby="rename-group-dialog-title"
+                    @submit.prevent="handleConfirmRenameGroup"
+                >
+                    <div class="confirm-dialog__head">
+                        <span class="confirm-dialog__icon confirm-dialog__icon--accent">
+                            <FolderPen :size="16" :stroke-width="2" />
+                        </span>
+                        <div class="confirm-dialog__body">
+                            <h2 id="rename-group-dialog-title" class="confirm-dialog__title">
+                                重命名分组
+                            </h2>
+                            <p class="confirm-dialog__desc">
+                                将分组 <strong>{{ renameGroupCandidate }}</strong> 下的
+                                <strong class="tabular-nums">{{ renameGroupCount }}</strong>
+                                个工作区批量更新为新分组名称。
+                            </p>
+                        </div>
+                    </div>
+
+                    <div class="confirm-dialog__field">
+                        <label class="sr-only" for="rename-group-input">新分组名称</label>
+                        <input
+                            id="rename-group-input"
+                            ref="renameGroupInputRef"
+                            v-model="renameGroupInput"
+                            type="text"
+                            class="ops-input"
+                            placeholder="输入新的分组名称"
+                            autocomplete="off"
+                            :disabled="savingGroupAction"
+                        />
+                        <p v-if="renameGroupWillMerge" class="confirm-dialog__hint">
+                            <Info :size="13" :stroke-width="2" />
+                            <span>
+                                目标分组「{{ renameGroupTargetTrimmed }}」已存在，保存后将合并这两个分组。
+                            </span>
+                        </p>
+                    </div>
+
+                    <div class="confirm-dialog__actions">
+                        <button
+                            type="button"
+                            class="ops-btn ops-btn--ghost"
+                            :disabled="savingGroupAction"
+                            @click="handleCancelRenameGroup"
+                        >
+                            取消
+                        </button>
+                        <button
+                            type="submit"
+                            class="ops-btn ops-btn--primary"
+                            :disabled="savingGroupAction || !renameGroupTargetTrimmed"
+                        >
+                            {{
+                                savingGroupAction
+                                    ? '保存中...'
+                                    : renameGroupWillMerge
+                                      ? '确认合并'
+                                      : '确认重命名'
+                            }}
+                        </button>
+                    </div>
+                </form>
+            </div>
+        </Teleport>
+
+        <!-- 解散工作区分组确认弹窗 -->
+        <Teleport to="body">
+            <div
+                v-if="ungroupCandidate"
+                class="confirm-backdrop"
+                role="presentation"
+                @mousedown.self="handleCancelUngroup"
+            >
+                <div
+                    class="confirm-dialog"
+                    role="alertdialog"
+                    aria-modal="true"
+                    aria-labelledby="ungroup-dialog-title"
+                >
+                    <div class="confirm-dialog__head">
+                        <span class="confirm-dialog__icon confirm-dialog__icon--warn">
+                            <FolderMinus :size="16" :stroke-width="2" />
+                        </span>
+                        <div>
+                            <h2 id="ungroup-dialog-title" class="confirm-dialog__title">
+                                确认解散分组
+                            </h2>
+                            <p class="confirm-dialog__desc">
+                                将解散分组 <strong>{{ ungroupCandidate }}</strong>，其下的
+                                <strong class="tabular-nums">{{ ungroupCount }}</strong>
+                                个工作区会移至未分组，不会删除工作区配置或断开已打开的会话。
+                            </p>
+                        </div>
+                    </div>
+
+                    <div class="confirm-dialog__actions">
+                        <button
+                            type="button"
+                            class="ops-btn ops-btn--ghost"
+                            :disabled="savingGroupAction"
+                            @click="handleCancelUngroup"
+                        >
+                            取消
+                        </button>
+                        <button
+                            ref="ungroupConfirmBtnRef"
+                            type="button"
+                            class="ops-btn ops-btn--primary"
+                            :disabled="savingGroupAction"
+                            @click="handleConfirmUngroup"
+                        >
+                            {{ savingGroupAction ? '处理中...' : '确认解散' }}
                         </button>
                     </div>
                 </div>
@@ -673,6 +882,40 @@ onBeforeUnmount(() => {
 .confirm-dialog__icon--warn {
     background-color: var(--status-warn-soft);
     color: var(--status-warn);
+}
+
+.confirm-dialog__icon--accent {
+    background-color: var(--accent-soft);
+    color: var(--accent);
+}
+
+.confirm-dialog__body {
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+.confirm-dialog__field {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.confirm-dialog__hint {
+    display: flex;
+    align-items: flex-start;
+    gap: 6px;
+    margin: 0;
+    padding: 7px 9px;
+    border-radius: var(--radius-xs);
+    background-color: var(--status-info-soft);
+    color: var(--status-info);
+    font-size: 11.5px;
+    line-height: 1.4;
+}
+
+.confirm-dialog__hint svg {
+    margin-top: 2px;
+    flex-shrink: 0;
 }
 
 .confirm-dialog__title {

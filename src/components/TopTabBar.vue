@@ -103,7 +103,12 @@ const handleReconnectAll = (): void => {
                                 </span>
                             </template>
                             <div class="topbar__tooltip">
-                                <div class="topbar__tooltip-title">{{ ws.name }}</div>
+                                <div class="topbar__tooltip-title-row">
+                                    <span class="topbar__tooltip-title">{{ ws.name }}</span>
+                                    <span v-if="ws.group" class="topbar__tooltip-group">
+                                        {{ ws.group }}
+                                    </span>
+                                </div>
                                 <div class="topbar__tooltip-host mono">
                                     {{ getWorkspaceHostTooltip(ws.hostAlias) }}
                                 </div>
@@ -272,10 +277,26 @@ const handleReconnectAll = (): void => {
     gap: 2px;
 }
 
+.topbar__tooltip-title-row {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+}
+
 .topbar__tooltip-title {
     font-size: 12px;
     font-weight: 600;
     line-height: 1.35;
+}
+
+.topbar__tooltip-group {
+    padding: 0 5px;
+    border-radius: var(--radius-xs);
+    background-color: var(--accent-soft);
+    color: var(--accent);
+    font-size: 10.5px;
+    font-weight: 600;
+    line-height: 1.5;
 }
 
 .topbar__tooltip-host {

@@ -1,8 +1,16 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import {
+    ChevronRight,
+    ChevronsDownUp,
+    ChevronsUpDown,
     Copy,
+    Folder,
+    FolderMinus,
+    FolderOpen,
+    FolderPlus,
     GripVertical,
+    Inbox,
     Pencil,
     Plus,
     RefreshCw,
@@ -18,7 +26,14 @@ import {
 } from '../stores/workspaceStore';
 import { windowStateStore } from '../stores/windowStateStore';
 import { WorkspaceConfig } from '../types/ops';
+import {
+    DropInsertEdge,
+    SidebarDragKind,
+    SidebarDropTargetKind,
+    WorkspaceGroupSection,
+} from '../types/ui';
 import { formatRelativeTime } from '../utils/format';
+import { useGroupedSidebarDrag } from '../utils/useGroupedSidebarDrag';
 import { usePointerReorder } from '../utils/usePointerReorder';
 
 const RESIZE_KEYBOARD_STEP_PX = 12;
@@ -40,6 +55,9 @@ const hostsCount = computed(() => workspaceStore.state.hosts.length);
 const refreshing = computed(() => workspaceStore.state.refreshing);
 const isRefreshingIcon = computed(() => refreshing.value || refreshAnimating.value);
 const filteredWorkspaces = workspaceStore.filteredWorkspaces;
+const hasGroups = workspaceStore.hasGroups;
+const groupedSections = workspaceStore.groupedSections;
+const allGroupsCollapsed = workspaceStore.allGroupsCollapsed;
 const activeWorkspaceId = computed(() => workspaceStore.state.activeWorkspaceId);
 const searchQuery = computed({
     get: () => workspaceStore.state.searchQuery,
@@ -47,23 +65,99 @@ const searchQuery = computed({
         workspaceStore.state.searchQuery = value;
     },
 });
+const isSearching = computed<boolean>(() => searchQuery.value.trim().length > 0);
+const namedGroupsCount = computed<number>(
+    () => groupedSections.value.filter((section) => !section.isUngrouped).length,
+);
+const canDragGroup = computed<boolean>(() => !isSearching.value && namedGroupsCount.value > 1);
+const canDragGroupedWorkspace = computed<boolean>(
+    () => !isSearching.value && workspaceStore.state.workspaces.length > 0,
+);
 
+// 无分组时沿用平铺列表实时重排
 const {
-    displayItems: displayWorkspaces,
-    draggingId,
-    draggingItem,
-    isDragging: isReordering,
-    floatingStyle,
-    handleItemPointerDown,
-    consumeSuppressedClick,
+    displayItems: flatDisplayWorkspaces,
+    draggingId: flatDraggingId,
+    draggingItem: flatDraggingItem,
+    isDragging: isFlatReordering,
+    floatingStyle: flatFloatingStyle,
+    handleItemPointerDown: handleFlatItemPointerDown,
+    consumeSuppressedClick: consumeFlatSuppressedClick,
 } = usePointerReorder({
     getItems: () => filteredWorkspaces.value,
     containerRef: sidebarListRef,
-    itemSelector: '.sidebar__item',
+    itemSelector: '.sidebar__item--flat',
     onCommit: (orderedIds: string[]) => {
         void workspaceStore.reorderWorkspaces(orderedIds);
     },
 });
+
+// 有分组时使用支持组内排序、跨组移动、拖入折叠组、移出分组与整组排序的拖拽器
+const {
+    dragKind: groupedDragKind,
+    isDragging: isGroupedDragging,
+    draggingWorkspaceId: groupedDraggingWorkspaceId,
+    draggingWorkspace: groupedDraggingWorkspace,
+    draggingGroupKey,
+    draggingGroupSection,
+    dropTarget,
+    showUngroupDropZone,
+    floatingStyle: groupedFloatingStyle,
+    floatingTargetLabel,
+    handleWorkspacePointerDown: handleGroupedWorkspacePointerDown,
+    handleGroupPointerDown,
+    consumeSuppressedClick: consumeGroupedSuppressedClick,
+} = useGroupedSidebarDrag({
+    containerRef: sidebarListRef,
+    getSections: () => groupedSections.value,
+    getWorkspaces: () => workspaceStore.state.workspaces,
+    isDisabled: () => isSearching.value || !hasGroups.value,
+    isGroupCollapsed: (groupKey: string) => workspaceStore.isGroupCollapsed(groupKey),
+    onAutoExpandGroup: (groupKey: string) => {
+        workspaceStore.setGroupCollapsed(groupKey, false);
+    },
+    onCommitWorkspaceMove: (workspaceId: string, targetGroup: string, orderedIds: string[]) => {
+        void workspaceStore.moveWorkspaceAndReorder(workspaceId, targetGroup, orderedIds);
+    },
+    onCommitGroupReorder: (orderedGroupNames: string[]) => {
+        void workspaceStore.reorderGroups(orderedGroupNames);
+    },
+});
+
+const isReordering = computed<boolean>(() => isFlatReordering.value || isGroupedDragging.value);
+const visibleWorkspaceCount = computed<number>(() =>
+    hasGroups.value ? filteredWorkspaces.value.length : flatDisplayWorkspaces.value.length,
+);
+
+const isSectionCollapsed = (groupKey: string): boolean =>
+    workspaceStore.isGroupCollapsed(groupKey);
+
+const isItemDropEdge = (workspaceId: string, edge: DropInsertEdge): boolean => {
+    const target = dropTarget.value;
+    return (
+        target?.kind === SidebarDropTargetKind.Item &&
+        target.targetWorkspaceId === workspaceId &&
+        target.edge === edge
+    );
+};
+
+const isGroupHeaderDropTarget = (groupKey: string): boolean => {
+    const target = dropTarget.value;
+    return target?.kind === SidebarDropTargetKind.GroupHeader && target.groupKey === groupKey;
+};
+
+const isGroupSlotDropEdge = (groupKey: string, edge: DropInsertEdge): boolean => {
+    const target = dropTarget.value;
+    return (
+        target?.kind === SidebarDropTargetKind.GroupSlot &&
+        target.targetGroupKey === groupKey &&
+        target.edge === edge
+    );
+};
+
+const isUngroupZoneActive = computed<boolean>(
+    () => dropTarget.value?.kind === SidebarDropTargetKind.UngroupedZone,
+);
 
 const getRelativeUsedLabel = (lastUsedAt: number): string => {
     void nowTick.value;
@@ -74,15 +168,42 @@ const handleOpenHostsDrawer = (): void => {
     workspaceStore.openHostsDrawer();
 };
 
-const handleCreateWorkspace = (): void => {
-    workspaceStore.openCreateWorkspaceModal();
+const handleCreateWorkspace = (group = ''): void => {
+    workspaceStore.openCreateWorkspaceModal(null, group);
+};
+
+const handleOpenCreateGroupModal = (): void => {
+    workspaceStore.openCreateGroupModal();
 };
 
 const handleOpenWorkspace = (workspaceId: string): void => {
-    if (consumeSuppressedClick()) {
+    if (consumeFlatSuppressedClick() || consumeGroupedSuppressedClick()) {
         return;
     }
     void workspaceStore.openWorkspace(workspaceId);
+};
+
+const handleToggleGroup = (groupKey: string): void => {
+    if (consumeGroupedSuppressedClick() || isSearching.value) {
+        return;
+    }
+    workspaceStore.toggleGroupCollapsed(groupKey);
+};
+
+const handleToggleAllGroups = (): void => {
+    workspaceStore.setAllGroupsCollapsed(!allGroupsCollapsed.value);
+};
+
+const handleCreateInSection = (section: WorkspaceGroupSection): void => {
+    handleCreateWorkspace(section.isUngrouped ? '' : section.name);
+};
+
+const handleRenameGroup = (groupName: string): void => {
+    workspaceStore.requestRenameGroup(groupName);
+};
+
+const handleRequestUngroup = (groupName: string): void => {
+    workspaceStore.requestUngroup(groupName);
 };
 
 const handleEditWorkspace = (workspace: WorkspaceConfig): void => {
@@ -265,8 +386,8 @@ onBeforeUnmount(() => {
                         v-model="searchQuery"
                         type="text"
                         class="ops-input sidebar__search-input"
-                        placeholder="搜索工作区或主机..."
-                        aria-label="搜索工作区或主机"
+                        placeholder="搜索工作区、分组或主机..."
+                        aria-label="搜索工作区、分组或主机"
                     />
                     <button
                         v-if="searchQuery"
@@ -280,20 +401,43 @@ onBeforeUnmount(() => {
                     </button>
                 </div>
 
-                <button
-                    type="button"
-                    class="ops-btn ops-btn--primary sidebar__create-btn"
-                    @click="handleCreateWorkspace"
-                >
-                    <Plus :size="15" :stroke-width="2.2" />
-                    <span>新建工作区</span>
-                </button>
+                <div class="sidebar__action-row">
+                    <button
+                        type="button"
+                        class="ops-btn ops-btn--primary sidebar__create-btn"
+                        @click="handleCreateWorkspace()"
+                    >
+                        <Plus :size="15" :stroke-width="2.2" />
+                        <span>新建工作区</span>
+                    </button>
+                    <button
+                        type="button"
+                        class="ops-btn ops-btn--secondary sidebar__group-create-btn"
+                        title="新建分组并批量分配工作区"
+                        aria-label="新建分组"
+                        @click="handleOpenCreateGroupModal"
+                    >
+                        <FolderPlus :size="14" :stroke-width="1.9" />
+                        <span>分组</span>
+                    </button>
+                </div>
             </div>
 
             <div class="sidebar__section-label">
                 <span>工作区</span>
                 <div class="sidebar__section-meta">
-                    <span class="sidebar__section-count tabular-nums">{{ displayWorkspaces.length }}</span>
+                    <span class="sidebar__section-count tabular-nums">{{ visibleWorkspaceCount }}</span>
+                    <button
+                        v-if="hasGroups && !isSearching"
+                        type="button"
+                        class="ops-icon-btn sidebar__refresh-btn"
+                        :title="allGroupsCollapsed ? '展开全部分组' : '折叠全部分组'"
+                        :aria-label="allGroupsCollapsed ? '展开全部分组' : '折叠全部分组'"
+                        @click="handleToggleAllGroups"
+                    >
+                        <ChevronsUpDown v-if="allGroupsCollapsed" :size="12" :stroke-width="2" />
+                        <ChevronsDownUp v-else :size="12" :stroke-width="2" />
+                    </button>
                     <button
                         type="button"
                         class="ops-icon-btn sidebar__refresh-btn"
@@ -317,10 +461,7 @@ onBeforeUnmount(() => {
                 :class="{ 'is-reordering': isReordering }"
                 role="list"
             >
-                <div
-                    v-if="displayWorkspaces.length === 0"
-                    class="sidebar__empty"
-                >
+                <div v-if="visibleWorkspaceCount === 0" class="sidebar__empty">
                     <p v-if="searchQuery">未找到匹配的工作区</p>
                     <p v-else>暂无工作区配置</p>
                     <span v-if="!searchQuery" class="sidebar__empty-hint">
@@ -328,6 +469,232 @@ onBeforeUnmount(() => {
                     </span>
                 </div>
 
+                <!-- 分组模式：至少存在 1 个命名分组时按折叠分组渲染 -->
+                <div v-else-if="hasGroups" class="sidebar__groups">
+                    <section
+                        v-for="section in groupedSections"
+                        :key="section.key"
+                        class="sidebar__group"
+                        :class="{
+                            'is-ungrouped': section.isUngrouped,
+                            'is-group-drag-source': draggingGroupKey === section.key,
+                            'is-group-drop-before': isGroupSlotDropEdge(
+                                section.key,
+                                DropInsertEdge.Before,
+                            ),
+                            'is-group-drop-after': isGroupSlotDropEdge(
+                                section.key,
+                                DropInsertEdge.After,
+                            ),
+                        }"
+                        :data-drag-group-section="section.isUngrouped ? undefined : section.key"
+                    >
+                        <div
+                            role="button"
+                            tabindex="0"
+                            class="sidebar__group-header"
+                            :class="{
+                                'is-collapsed': isSectionCollapsed(section.key),
+                                'is-drop-target': isGroupHeaderDropTarget(section.key),
+                                'is-draggable': !section.isUngrouped && canDragGroup,
+                            }"
+                            :aria-expanded="!isSectionCollapsed(section.key)"
+                            :data-drag-group-header="section.key"
+                            @pointerdown="handleGroupPointerDown($event, section.key)"
+                            @click="handleToggleGroup(section.key)"
+                            @keydown.enter.prevent="handleToggleGroup(section.key)"
+                            @keydown.space.prevent="handleToggleGroup(section.key)"
+                        >
+                            <span
+                                v-if="!section.isUngrouped && canDragGroup"
+                                class="sidebar__group-drag"
+                                aria-hidden="true"
+                            >
+                                <GripVertical :size="11" :stroke-width="1.9" />
+                            </span>
+
+                            <ChevronRight
+                                class="sidebar__group-chevron"
+                                :class="{ 'is-expanded': !isSectionCollapsed(section.key) }"
+                                :size="13"
+                                :stroke-width="2"
+                            />
+
+                            <Inbox
+                                v-if="section.isUngrouped"
+                                class="sidebar__group-icon is-ungrouped"
+                                :size="13"
+                                :stroke-width="1.85"
+                            />
+                            <Folder
+                                v-else-if="isSectionCollapsed(section.key)"
+                                class="sidebar__group-icon"
+                                :size="13"
+                                :stroke-width="1.85"
+                            />
+                            <FolderOpen
+                                v-else
+                                class="sidebar__group-icon is-open"
+                                :size="13"
+                                :stroke-width="1.85"
+                            />
+
+                            <span class="sidebar__group-name" :title="section.name">
+                                {{ section.name }}
+                            </span>
+
+                            <span
+                                v-if="isSectionCollapsed(section.key) && section.openCount > 0"
+                                class="sidebar__group-open-dot"
+                                :title="`该分组有 ${section.openCount} 个已打开的工作区`"
+                            />
+
+                            <span class="sidebar__group-count tabular-nums">
+                                {{
+                                    isSearching
+                                        ? `${section.workspaces.length}/${section.totalCount}`
+                                        : section.totalCount
+                                }}
+                            </span>
+
+                            <div class="sidebar__group-actions">
+                                <button
+                                    type="button"
+                                    class="ops-icon-btn sidebar__group-btn"
+                                    :aria-label="
+                                        section.isUngrouped
+                                            ? '新建未分组工作区'
+                                            : `在分组「${section.name}」下新建工作区`
+                                    "
+                                    :title="
+                                        section.isUngrouped
+                                            ? '新建未分组工作区'
+                                            : `在「${section.name}」下新建`
+                                    "
+                                    @click.stop="handleCreateInSection(section)"
+                                >
+                                    <Plus :size="12" :stroke-width="2" />
+                                </button>
+                                <button
+                                    v-if="!section.isUngrouped"
+                                    type="button"
+                                    class="ops-icon-btn sidebar__group-btn"
+                                    :aria-label="`重命名分组「${section.name}」`"
+                                    title="重命名分组"
+                                    @click.stop="handleRenameGroup(section.name)"
+                                >
+                                    <Pencil :size="11.5" :stroke-width="1.9" />
+                                </button>
+                                <button
+                                    v-if="!section.isUngrouped"
+                                    type="button"
+                                    class="ops-icon-btn ops-icon-btn--danger sidebar__group-btn"
+                                    :aria-label="`解散分组「${section.name}」`"
+                                    title="解散分组（成员移至未分组）"
+                                    @click.stop="handleRequestUngroup(section.name)"
+                                >
+                                    <FolderMinus :size="12" :stroke-width="1.9" />
+                                </button>
+                            </div>
+                        </div>
+
+                        <div v-show="!isSectionCollapsed(section.key)" class="sidebar__group-items">
+                            <div
+                                v-for="ws in section.workspaces"
+                                :key="ws.id"
+                                role="listitem"
+                                tabindex="0"
+                                class="sidebar__item sidebar__item--grouped"
+                                :class="{
+                                    'is-active': ws.id === activeWorkspaceId,
+                                    'is-open': workspaceStore.isWorkspaceOpen(ws.id),
+                                    'is-drag-source': groupedDraggingWorkspaceId === ws.id,
+                                    'is-drop-before': isItemDropEdge(ws.id, DropInsertEdge.Before),
+                                    'is-drop-after': isItemDropEdge(ws.id, DropInsertEdge.After),
+                                }"
+                                :data-drag-workspace-id="ws.id"
+                                :data-drag-workspace-group="section.key"
+                                @pointerdown="handleGroupedWorkspacePointerDown($event, ws.id)"
+                                @click="handleOpenWorkspace(ws.id)"
+                                @keydown.enter.prevent="handleOpenWorkspace(ws.id)"
+                                @keydown.space.prevent="handleOpenWorkspace(ws.id)"
+                            >
+                                <div class="sidebar__item-top">
+                                    <span
+                                        v-if="canDragGroupedWorkspace"
+                                        class="sidebar__drag-handle"
+                                        aria-hidden="true"
+                                    >
+                                        <GripVertical :size="12" :stroke-width="1.9" />
+                                    </span>
+                                    <span
+                                        class="sidebar__item-dot"
+                                        :class="{ 'is-online': workspaceStore.isWorkspaceOpen(ws.id) }"
+                                        :title="workspaceStore.isWorkspaceOpen(ws.id) ? '已打开' : '未打开'"
+                                    />
+                                    <span class="sidebar__item-name" :title="ws.name">
+                                        {{ ws.name }}
+                                    </span>
+
+                                    <div class="sidebar__item-actions">
+                                        <button
+                                            type="button"
+                                            class="ops-icon-btn sidebar__mini-btn"
+                                            aria-label="编辑工作区"
+                                            title="编辑"
+                                            @click.stop="handleEditWorkspace(ws)"
+                                        >
+                                            <Pencil :size="12" :stroke-width="1.9" />
+                                        </button>
+                                        <button
+                                            type="button"
+                                            class="ops-icon-btn sidebar__mini-btn"
+                                            aria-label="复制工作区"
+                                            title="复制"
+                                            @click.stop="handleDuplicateWorkspace(ws)"
+                                        >
+                                            <Copy :size="12" :stroke-width="1.9" />
+                                        </button>
+                                        <button
+                                            type="button"
+                                            class="ops-icon-btn ops-icon-btn--danger sidebar__mini-btn"
+                                            aria-label="删除工作区"
+                                            title="删除"
+                                            @click.stop="handleRequestDelete(ws)"
+                                        >
+                                            <Trash2 :size="12" :stroke-width="1.9" />
+                                        </button>
+                                    </div>
+                                </div>
+
+                                <div class="sidebar__item-meta">
+                                    <span class="sidebar__item-host mono" :title="ws.hostAlias">
+                                        {{ ws.hostAlias }}
+                                    </span>
+                                    <span class="sidebar__item-tag tabular-nums">
+                                        {{ ws.panels.length }} 面板
+                                    </span>
+                                    <span class="sidebar__item-time tabular-nums">
+                                        {{ getRelativeUsedLabel(ws.lastUsedAt) }}
+                                    </span>
+                                </div>
+                            </div>
+                        </div>
+                    </section>
+
+                    <!-- 当所有工作区均已分组且正在拖拽某个分组内工作区时，展示底部移出分组投放区 -->
+                    <div
+                        v-if="showUngroupDropZone"
+                        data-drop-ungroup-zone="true"
+                        class="sidebar__ungroup-zone"
+                        :class="{ 'is-active': isUngroupZoneActive }"
+                    >
+                        <Inbox :size="13" :stroke-width="1.9" />
+                        <span>拖至此处移出分组（未分组）</span>
+                    </div>
+                </div>
+
+                <!-- 平铺模式：尚未配置任何分组时保持简洁单层列表 -->
                 <TransitionGroup
                     v-else
                     name="sidebar-reorder"
@@ -335,24 +702,24 @@ onBeforeUnmount(() => {
                     class="sidebar__list-inner"
                 >
                     <div
-                        v-for="ws in displayWorkspaces"
+                        v-for="ws in flatDisplayWorkspaces"
                         :key="ws.id"
                         role="listitem"
                         tabindex="0"
-                        class="sidebar__item"
+                        class="sidebar__item sidebar__item--flat"
                         :class="{
                             'is-active': ws.id === activeWorkspaceId,
                             'is-open': workspaceStore.isWorkspaceOpen(ws.id),
-                            'is-drag-source': draggingId === ws.id,
+                            'is-drag-source': flatDraggingId === ws.id,
                         }"
-                        @pointerdown="handleItemPointerDown($event, ws.id)"
+                        @pointerdown="handleFlatItemPointerDown($event, ws.id)"
                         @click="handleOpenWorkspace(ws.id)"
                         @keydown.enter.prevent="handleOpenWorkspace(ws.id)"
                         @keydown.space.prevent="handleOpenWorkspace(ws.id)"
                     >
                         <div class="sidebar__item-top">
                             <span
-                                v-if="displayWorkspaces.length > 1"
+                                v-if="flatDisplayWorkspaces.length > 1"
                                 class="sidebar__drag-handle"
                                 aria-hidden="true"
                             >
@@ -433,12 +800,12 @@ onBeforeUnmount(() => {
         <span class="sidebar-resizer__bar" />
     </div>
 
-    <!-- 拖拽工作区条目时的悬浮跟手预览 -->
+    <!-- 平铺模式拖拽工作区条目时的悬浮跟手预览 -->
     <Teleport to="body">
         <div
-            v-if="draggingItem"
+            v-if="flatDraggingItem"
             class="sidebar-item-ghost"
-            :style="floatingStyle"
+            :style="flatFloatingStyle"
             aria-hidden="true"
         >
             <div class="sidebar__item-top">
@@ -447,19 +814,73 @@ onBeforeUnmount(() => {
                 </span>
                 <span
                     class="sidebar__item-dot"
-                    :class="{ 'is-online': workspaceStore.isWorkspaceOpen(draggingItem.id) }"
+                    :class="{ 'is-online': workspaceStore.isWorkspaceOpen(flatDraggingItem.id) }"
                 />
-                <span class="sidebar__item-name">{{ draggingItem.name }}</span>
+                <span class="sidebar__item-name">{{ flatDraggingItem.name }}</span>
             </div>
             <div class="sidebar__item-meta">
-                <span class="sidebar__item-host mono">{{ draggingItem.hostAlias }}</span>
+                <span class="sidebar__item-host mono">{{ flatDraggingItem.hostAlias }}</span>
                 <span class="sidebar__item-tag tabular-nums">
-                    {{ draggingItem.panels.length }} 面板
+                    {{ flatDraggingItem.panels.length }} 面板
                 </span>
                 <span class="sidebar__item-time tabular-nums">
-                    {{ getRelativeUsedLabel(draggingItem.lastUsedAt) }}
+                    {{ getRelativeUsedLabel(flatDraggingItem.lastUsedAt) }}
                 </span>
             </div>
+        </div>
+    </Teleport>
+
+    <!-- 分组模式拖拽工作区条目时的悬浮跟手预览 -->
+    <Teleport to="body">
+        <div
+            v-if="groupedDragKind === SidebarDragKind.Workspace && groupedDraggingWorkspace"
+            class="sidebar-item-ghost"
+            :style="groupedFloatingStyle"
+            aria-hidden="true"
+        >
+            <div class="sidebar__item-top">
+                <span class="sidebar__drag-handle is-visible">
+                    <GripVertical :size="12" :stroke-width="1.9" />
+                </span>
+                <span
+                    class="sidebar__item-dot"
+                    :class="{
+                        'is-online': workspaceStore.isWorkspaceOpen(groupedDraggingWorkspace.id),
+                    }"
+                />
+                <span class="sidebar__item-name">{{ groupedDraggingWorkspace.name }}</span>
+                <span v-if="floatingTargetLabel" class="sidebar-item-ghost__target">
+                    移至 {{ floatingTargetLabel }}
+                </span>
+            </div>
+            <div class="sidebar__item-meta">
+                <span class="sidebar__item-host mono">{{ groupedDraggingWorkspace.hostAlias }}</span>
+                <span class="sidebar__item-tag tabular-nums">
+                    {{ groupedDraggingWorkspace.panels.length }} 面板
+                </span>
+                <span class="sidebar__item-time tabular-nums">
+                    {{ getRelativeUsedLabel(groupedDraggingWorkspace.lastUsedAt) }}
+                </span>
+            </div>
+        </div>
+    </Teleport>
+
+    <!-- 分组模式整组拖拽排序时的悬浮跟手预览 -->
+    <Teleport to="body">
+        <div
+            v-if="groupedDragKind === SidebarDragKind.Group && draggingGroupSection"
+            class="sidebar-group-ghost"
+            :style="groupedFloatingStyle"
+            aria-hidden="true"
+        >
+            <span class="sidebar__group-drag is-visible">
+                <GripVertical :size="11" :stroke-width="1.9" />
+            </span>
+            <FolderOpen class="sidebar__group-icon is-open" :size="13" :stroke-width="1.9" />
+            <span class="sidebar__group-name">{{ draggingGroupSection.name }}</span>
+            <span class="sidebar__group-count tabular-nums">
+                {{ draggingGroupSection.totalCount }} 项
+            </span>
         </div>
     </Teleport>
 </template>
@@ -626,9 +1047,23 @@ onBeforeUnmount(() => {
     background-color: var(--bg-hover);
 }
 
+.sidebar__action-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+
 .sidebar__create-btn {
-    width: 100%;
+    flex: 1 1 auto;
+    min-width: 0;
     height: 32px;
+    padding: 0 10px;
+}
+
+.sidebar__group-create-btn {
+    flex: 0 0 auto;
+    height: 32px;
+    padding: 0 9px;
 }
 
 .sidebar__section-label {
@@ -670,6 +1105,223 @@ onBeforeUnmount(() => {
     display: flex;
     flex-direction: column;
     gap: 4px;
+}
+
+.sidebar__groups {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding-bottom: 6px;
+}
+
+.sidebar__group {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+}
+
+.sidebar__group.is-group-drag-source {
+    opacity: 0.42;
+}
+
+.sidebar__group.is-group-drop-before::before,
+.sidebar__group.is-group-drop-after::after {
+    content: '';
+    position: absolute;
+    left: 4px;
+    right: 4px;
+    height: 2px;
+    border-radius: 999px;
+    background-color: var(--accent);
+    box-shadow: 0 0 6px var(--accent-border);
+    pointer-events: none;
+    z-index: 6;
+}
+
+.sidebar__group.is-group-drop-before::before {
+    top: -5px;
+}
+
+.sidebar__group.is-group-drop-after::after {
+    bottom: -5px;
+}
+
+.sidebar__group-header {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    min-height: 28px;
+    padding: 3px 6px;
+    border-radius: var(--radius-sm);
+    border: 1px solid transparent;
+    background-color: var(--bg-subtle);
+    color: var(--text-secondary);
+    cursor: pointer;
+    transition: background-color var(--transition-fast), border-color var(--transition-fast), color var(--transition-fast);
+}
+
+.sidebar__list:not(.is-reordering) .sidebar__group-header:hover {
+    background-color: var(--bg-hover);
+    border-color: var(--border-subtle);
+    color: var(--text-primary);
+}
+
+.sidebar__group-header.is-drop-target {
+    background-color: var(--accent-soft);
+    border-color: var(--accent-border);
+    color: var(--text-primary);
+}
+
+.sidebar__group-drag {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 10px;
+    margin-left: -2px;
+    color: var(--text-muted);
+    opacity: 0.3;
+    cursor: grab;
+    flex-shrink: 0;
+    transition: opacity var(--transition-fast), color var(--transition-fast);
+}
+
+.sidebar__group-header:hover .sidebar__group-drag,
+.sidebar__group-header:focus-within .sidebar__group-drag,
+.sidebar__group-drag.is-visible {
+    opacity: 0.85;
+}
+
+.sidebar__group-chevron {
+    color: var(--text-muted);
+    flex-shrink: 0;
+    transition: transform var(--transition-fast), color var(--transition-fast);
+}
+
+.sidebar__group-chevron.is-expanded {
+    transform: rotate(90deg);
+}
+
+.sidebar__group-icon {
+    color: var(--accent);
+    flex-shrink: 0;
+    opacity: 0.88;
+}
+
+.sidebar__group-icon.is-open {
+    opacity: 1;
+}
+
+.sidebar__group-icon.is-ungrouped {
+    color: var(--text-muted);
+    opacity: 0.9;
+}
+
+.sidebar__group-name {
+    flex: 1 1 auto;
+    min-width: 0;
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--text-primary);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.sidebar__list:not(.is-reordering) .sidebar__group:not(.is-ungrouped) .sidebar__group-header:hover .sidebar__group-name,
+.sidebar__list:not(.is-reordering) .sidebar__group:not(.is-ungrouped) .sidebar__group-header:focus-within .sidebar__group-name {
+    padding-right: 46px;
+}
+
+.sidebar__list:not(.is-reordering) .sidebar__group.is-ungrouped .sidebar__group-header:hover .sidebar__group-name,
+.sidebar__list:not(.is-reordering) .sidebar__group.is-ungrouped .sidebar__group-header:focus-within .sidebar__group-name {
+    padding-right: 12px;
+}
+
+.sidebar__group.is-ungrouped .sidebar__group-name {
+    color: var(--text-secondary);
+}
+
+.sidebar__group-open-dot {
+    width: 5px;
+    height: 5px;
+    border-radius: 50%;
+    background-color: var(--status-online);
+    box-shadow: 0 0 5px var(--status-online-glow);
+    flex-shrink: 0;
+    transition: opacity var(--transition-fast);
+}
+
+.sidebar__group-count {
+    font-size: 10.5px;
+    font-weight: 600;
+    color: var(--text-muted);
+    flex-shrink: 0;
+    transition: opacity var(--transition-fast);
+}
+
+.sidebar__list:not(.is-reordering) .sidebar__group-header:hover .sidebar__group-open-dot,
+.sidebar__list:not(.is-reordering) .sidebar__group-header:focus-within .sidebar__group-open-dot,
+.sidebar__list:not(.is-reordering) .sidebar__group-header:hover .sidebar__group-count,
+.sidebar__list:not(.is-reordering) .sidebar__group-header:focus-within .sidebar__group-count {
+    opacity: 0;
+}
+
+.sidebar__group-actions {
+    position: absolute;
+    right: 4px;
+    top: 50%;
+    transform: translateY(-50%);
+    display: inline-flex;
+    align-items: center;
+    gap: 1px;
+    opacity: 0;
+    pointer-events: none;
+    flex-shrink: 0;
+    transition: opacity var(--transition-fast);
+}
+
+.sidebar__list:not(.is-reordering) .sidebar__group-header:hover .sidebar__group-actions,
+.sidebar__list:not(.is-reordering) .sidebar__group-header:focus-within .sidebar__group-actions {
+    opacity: 1;
+    pointer-events: auto;
+}
+
+.sidebar__group-btn {
+    width: 20px;
+    height: 20px;
+}
+
+.sidebar__group-items {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    margin-left: 8px;
+    padding-left: 6px;
+    border-left: 1px solid var(--border-faint);
+}
+
+.sidebar__ungroup-zone {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    min-height: 36px;
+    padding: 6px 10px;
+    border-radius: var(--radius-sm);
+    border: 1px dashed var(--border-strong);
+    background-color: var(--bg-subtle);
+    color: var(--text-secondary);
+    font-size: 11.5px;
+    font-weight: 500;
+    transition: background-color var(--transition-fast), border-color var(--transition-fast), color var(--transition-fast);
+}
+
+.sidebar__ungroup-zone.is-active {
+    border-color: var(--accent);
+    background-color: var(--accent-soft);
+    color: var(--accent);
 }
 
 .sidebar__empty {
@@ -728,6 +1380,28 @@ onBeforeUnmount(() => {
     border-color: var(--accent-border);
     background-color: var(--accent-soft);
     opacity: 0.42;
+}
+
+.sidebar__item--grouped.is-drop-before::after,
+.sidebar__item--grouped.is-drop-after::after {
+    content: '';
+    position: absolute;
+    left: 6px;
+    right: 6px;
+    height: 2px;
+    border-radius: 999px;
+    background-color: var(--accent);
+    box-shadow: 0 0 6px var(--accent-border);
+    pointer-events: none;
+    z-index: 6;
+}
+
+.sidebar__item--grouped.is-drop-before::after {
+    top: -3px;
+}
+
+.sidebar__item--grouped.is-drop-after::after {
+    bottom: -3px;
 }
 
 .sidebar-reorder-move {
@@ -852,6 +1526,36 @@ onBeforeUnmount(() => {
     flex-direction: column;
     gap: 6px;
     padding: 8px 9px;
+    border-radius: var(--radius-sm);
+    background-color: var(--bg-elevated);
+    border: 1px solid var(--accent);
+    box-shadow: var(--shadow-overlay);
+    opacity: 0.96;
+    pointer-events: none;
+    z-index: 90;
+    will-change: transform;
+}
+
+.sidebar-item-ghost__target {
+    padding: 1px 6px;
+    border-radius: 999px;
+    background-color: var(--accent-soft);
+    border: 1px solid var(--accent-border);
+    color: var(--accent);
+    font-size: 10.5px;
+    font-weight: 600;
+    white-space: nowrap;
+    flex-shrink: 0;
+}
+
+.sidebar-group-ghost {
+    position: fixed;
+    top: 0;
+    left: 0;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 8px;
     border-radius: var(--radius-sm);
     background-color: var(--bg-elevated);
     border: 1px solid var(--accent);

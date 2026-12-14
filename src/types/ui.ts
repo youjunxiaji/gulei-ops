@@ -1,4 +1,7 @@
-import { ErrorCode } from './ops';
+import { ErrorCode, WorkspaceConfig } from './ops';
+
+// 未分组工作区在侧边栏中的固定内部标识
+export const UNGROUPED_GROUP_KEY = '__ungrouped__';
 
 // 监控刷新间隔选项（毫秒）
 export enum MonitorRefreshOption {
@@ -82,6 +85,36 @@ export interface ServerPressureSummary {
     load1mRatio: number;
     hasPsi: boolean;
     factors: ServerPressureFactor[];
+}
+
+// 侧边栏分组展示区块数据结构
+export interface WorkspaceGroupSection {
+    key: string;
+    name: string;
+    isUngrouped: boolean;
+    workspaces: WorkspaceConfig[];
+    totalCount: number;
+    openCount: number;
+}
+
+// 分组侧边栏拖拽对象类型枚举
+export enum SidebarDragKind {
+    Workspace = 'workspace',
+    Group = 'group',
+}
+
+// 纵向拖拽插入边枚举
+export enum DropInsertEdge {
+    Before = 'before',
+    After = 'after',
+}
+
+// 分组侧边栏放置目标类型枚举
+export enum SidebarDropTargetKind {
+    Item = 'item',
+    GroupHeader = 'group_header',
+    UngroupedZone = 'ungrouped_zone',
+    GroupSlot = 'group_slot',
 }
 
 // 统一解析后的 IPC 错误结构

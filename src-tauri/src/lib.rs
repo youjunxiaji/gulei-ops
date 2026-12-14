@@ -95,6 +95,36 @@ fn reorder_workspaces(
 }
 
 #[tauri::command]
+fn move_workspace_to_group(
+    state: State<'_, AppState>,
+    workspace_id: String,
+    group: String,
+    workspace_ids: Vec<String>,
+) -> Result<Vec<WorkspaceConfig>, String> {
+    state
+        .workspace_store
+        .move_to_group(&workspace_id, &group, &workspace_ids)
+}
+
+#[tauri::command]
+fn rename_workspace_group(
+    state: State<'_, AppState>,
+    old_group: String,
+    new_group: String,
+) -> Result<Vec<WorkspaceConfig>, String> {
+    state.workspace_store.rename_group(&old_group, &new_group)
+}
+
+#[tauri::command]
+fn assign_workspace_group(
+    state: State<'_, AppState>,
+    group: String,
+    workspace_ids: Vec<String>,
+) -> Result<Vec<WorkspaceConfig>, String> {
+    state.workspace_store.assign_group(&group, &workspace_ids)
+}
+
+#[tauri::command]
 fn touch_workspace(
     state: State<'_, AppState>,
     workspace_id: String,
@@ -471,6 +501,9 @@ pub fn run() {
             delete_workspace,
             update_panel_ratios,
             reorder_workspaces,
+            move_workspace_to_group,
+            rename_workspace_group,
+            assign_workspace_group,
             touch_workspace,
             open_terminal,
             write_terminal,

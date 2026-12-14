@@ -31,6 +31,7 @@ const REFRESH_OPTIONS: { value: MonitorRefreshOption; label: string }[] = [
 const nameInputRef = ref<HTMLInputElement | null>(null);
 const formId = ref<string>('');
 const formName = ref<string>('');
+const formGroup = ref<string>('');
 const formHostAlias = ref<string>('');
 const formLastUsedAt = ref<number>(0);
 const formPanels = ref<PanelConfig[]>([]);
@@ -39,6 +40,7 @@ const validationErrors = ref<string[]>([]);
 const isOpen = computed(() => workspaceStore.state.workspaceModalOpen);
 const mode = computed(() => workspaceStore.state.workspaceModalMode);
 const hosts = computed(() => workspaceStore.state.hosts);
+const existingGroups = workspaceStore.groupNames;
 const saving = computed(() => workspaceStore.state.savingWorkspace);
 
 const modalTitle = computed(() =>
@@ -69,6 +71,7 @@ const initializeForm = async (): Promise<void> => {
     if (mode.value === WorkspaceModalMode.Edit && editing) {
         formId.value = editing.id;
         formName.value = editing.name;
+        formGroup.value = editing.group;
         formHostAlias.value = editing.hostAlias;
         formLastUsedAt.value = editing.lastUsedAt;
         formPanels.value = normalizePanelsRatios(
@@ -82,6 +85,7 @@ const initializeForm = async (): Promise<void> => {
         const defaultHost = presetHost || hosts.value[0]?.alias || '';
         formId.value = createUniqueId('ws');
         formName.value = presetHost ?? '';
+        formGroup.value = workspaceStore.state.presetGroup;
         formHostAlias.value = defaultHost;
         formLastUsedAt.value = 0;
         formPanels.value = createThreePaneTemplate();
@@ -89,6 +93,14 @@ const initializeForm = async (): Promise<void> => {
 
     await nextTick();
     nameInputRef.value?.focus();
+};
+
+const handleSelectGroupChip = (groupName: string): void => {
+    formGroup.value = formGroup.value.trim() === groupName ? '' : groupName;
+};
+
+const handleClearGroup = (): void => {
+    formGroup.value = '';
 };
 
 const handleApplyThreePaneTemplate = (): void => {
@@ -201,6 +213,7 @@ const handleSubmit = async (): Promise<void> => {
     const payload: WorkspaceConfig = {
         id: formId.value || createUniqueId('ws'),
         name: formName.value.trim(),
+        group: formGroup.value.trim(),
         hostAlias: formHostAlias.value.trim(),
         lastUsedAt: formLastUsedAt.value,
         panels: normalizedPanels,
@@ -287,27 +300,69 @@ onBeforeUnmount(() => {
                         </div>
 
                         <div class="form-field">
-                            <label class="form-label" for="ws-host-select">SSH 主机</label>
-                            <select
-                                id="ws-host-select"
-                                v-model="formHostAlias"
-                                class="ops-select mono"
-                            >
-                                <option value="" disabled>
-                                    {{ hosts.length === 0 ? '未在 ~/.ssh/config 中解析到主机' : '请选择 SSH 主机' }}
-                                </option>
-                                <option v-if="hasMissingHost" :value="formHostAlias">
-                                    {{ formHostAlias }}（未在 ~/.ssh/config 中找到）
-                                </option>
-                                <option
-                                    v-for="host in hosts"
-                                    :key="host.alias"
-                                    :value="host.alias"
+                            <label class="form-label" for="ws-group-input">
+                                所属分组（可选）
+                            </label>
+                            <div class="group-input-wrap">
+                                <input
+                                    id="ws-group-input"
+                                    v-model="formGroup"
+                                    type="text"
+                                    class="ops-input group-input"
+                                    placeholder="留空为未分组，可输入新分组名"
+                                    autocomplete="off"
+                                />
+                                <button
+                                    v-if="formGroup"
+                                    type="button"
+                                    class="group-input-clear"
+                                    aria-label="清空分组"
+                                    title="清空分组（归入未分组）"
+                                    @click="handleClearGroup"
                                 >
-                                    {{ host.alias }} ({{ host.user }}@{{ host.hostname }}:{{ host.port }})
-                                </option>
-                            </select>
+                                    <X :size="12" :stroke-width="2" />
+                                </button>
+                            </div>
                         </div>
+                    </div>
+
+                    <div v-if="existingGroups.length > 0" class="group-chips" aria-label="已有分组快捷选择">
+                        <span class="group-chips__label">已有分组</span>
+                        <div class="group-chips__list">
+                            <button
+                                v-for="groupName in existingGroups"
+                                :key="groupName"
+                                type="button"
+                                class="group-chip"
+                                :class="{ 'is-selected': formGroup.trim() === groupName }"
+                                @click="handleSelectGroupChip(groupName)"
+                            >
+                                {{ groupName }}
+                            </button>
+                        </div>
+                    </div>
+
+                    <div class="form-field">
+                        <label class="form-label" for="ws-host-select">SSH 主机</label>
+                        <select
+                            id="ws-host-select"
+                            v-model="formHostAlias"
+                            class="ops-select mono"
+                        >
+                            <option value="" disabled>
+                                {{ hosts.length === 0 ? '未在 ~/.ssh/config 中解析到主机' : '请选择 SSH 主机' }}
+                            </option>
+                            <option v-if="hasMissingHost" :value="formHostAlias">
+                                {{ formHostAlias }}（未在 ~/.ssh/config 中找到）
+                            </option>
+                            <option
+                                v-for="host in hosts"
+                                :key="host.alias"
+                                :value="host.alias"
+                            >
+                                {{ host.alias }} ({{ host.user }}@{{ host.hostname }}:{{ host.port }})
+                            </option>
+                        </select>
                     </div>
 
                     <div class="panels-toolbar">
@@ -604,7 +659,7 @@ onBeforeUnmount(() => {
 
 .form-grid {
     display: grid;
-    grid-template-columns: 1fr 1.25fr;
+    grid-template-columns: 1.1fr 0.9fr;
     gap: 12px;
 }
 
@@ -618,6 +673,83 @@ onBeforeUnmount(() => {
     font-size: 12px;
     font-weight: 600;
     color: var(--text-secondary);
+}
+
+.group-input-wrap {
+    position: relative;
+    display: flex;
+    align-items: center;
+}
+
+.group-input {
+    padding-right: 26px;
+}
+
+.group-input-clear {
+    position: absolute;
+    right: 6px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 18px;
+    height: 18px;
+    border-radius: var(--radius-xs);
+    color: var(--text-muted);
+    transition: background-color var(--transition-fast), color var(--transition-fast);
+}
+
+.group-input-clear:hover {
+    color: var(--text-primary);
+    background-color: var(--bg-hover);
+}
+
+.group-chips {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    margin-top: -4px;
+}
+
+.group-chips__label {
+    font-size: 11px;
+    color: var(--text-muted);
+    line-height: 22px;
+    flex-shrink: 0;
+    white-space: nowrap;
+}
+
+.group-chips__list {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    min-width: 0;
+}
+
+.group-chip {
+    display: inline-flex;
+    align-items: center;
+    height: 22px;
+    padding: 0 8px;
+    border-radius: 999px;
+    border: 1px solid var(--border-subtle);
+    background-color: var(--bg-card);
+    color: var(--text-secondary);
+    font-size: 11px;
+    font-weight: 500;
+    transition: background-color var(--transition-fast), border-color var(--transition-fast), color var(--transition-fast);
+}
+
+.group-chip:hover {
+    background-color: var(--bg-elevated);
+    border-color: var(--border-strong);
+    color: var(--text-primary);
+}
+
+.group-chip.is-selected {
+    background-color: var(--accent-soft);
+    border-color: var(--accent-border);
+    color: var(--accent);
+    font-weight: 600;
 }
 
 .panels-toolbar {

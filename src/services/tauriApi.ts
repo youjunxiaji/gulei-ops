@@ -58,6 +58,38 @@ export const updatePanelRatios = (
 export const reorderWorkspaces = (workspaceIds: string[]): Promise<WorkspaceConfig[]> =>
     invoke<WorkspaceConfig[]>('reorder_workspaces', { workspaceIds });
 
+// 原子更新工作区所属分组并重排顺序（空分组名表示移至未分组）
+export const moveWorkspaceToGroup = (
+    workspaceId: string,
+    group: string,
+    workspaceIds: string[],
+): Promise<WorkspaceConfig[]> =>
+    invoke<WorkspaceConfig[]>('move_workspace_to_group', {
+        workspaceId,
+        group,
+        workspaceIds,
+    });
+
+// 批量重命名工作区分组（目标名称为空时解散分组）
+export const renameWorkspaceGroup = (
+    oldGroup: string,
+    newGroup: string,
+): Promise<WorkspaceConfig[]> =>
+    invoke<WorkspaceConfig[]>('rename_workspace_group', {
+        oldGroup,
+        newGroup,
+    });
+
+// 批量将多个工作区归入指定分组
+export const assignWorkspaceGroup = (
+    group: string,
+    workspaceIds: string[],
+): Promise<WorkspaceConfig[]> =>
+    invoke<WorkspaceConfig[]>('assign_workspace_group', {
+        group,
+        workspaceIds,
+    });
+
 // 更新工作区最近使用时间
 export const touchWorkspace = (workspaceId: string): Promise<WorkspaceConfig> =>
     invoke<WorkspaceConfig>('touch_workspace', { workspaceId });
