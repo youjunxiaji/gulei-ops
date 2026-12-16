@@ -14,7 +14,7 @@ description: "在 gulei-ops 中编写或运行 Rust 单元测试、前端类型�
 | Rust 后端逻辑与契约改动 | `cargo test` + `cargo clippy --all-targets -- -D warnings` | 纯单元测试隔离运行，不连接真实远程主机 |
 | Vue 前端组件、样式与状态改动 | `npm run typecheck` + `npm run build` | 检查严格类型、字体资源打包与 4 空格/`const` 箭头函数规范 |
 | 真实 SSH 连接、终端交互与实时曲线验收 | 用户本地运行 `npm run tauri dev` 实测反馈 | 不启动无头浏览器自动化；按需在前端加临时日志定位，排障后清除 |
-| 交付原生桌面应用 | `npm run tauri build` | 默认仅生成 macOS `.app`（避免 `.dmg` 弹出 Finder 挂载窗口）；需分发镜像时加 `-- --bundles dmg` |
+| 交付原生桌面应用 | [项目构建命令](../../../AGENTS.md#build-test-and-packaging-commands) | 按下文核对签名和资源 |
 
 ## 自动化测试规范
 
@@ -36,16 +36,11 @@ description: "在 gulei-ops 中编写或运行 Rust 单元测试、前端类型�
     4. 状态监控首帧即显示非零真实 CPU 使用率与网络下行/上行总速率趋势，有 GPU 主机自动展示各卡利用率、显存、温度、功耗与显存进程而无 GPU 主机自动隐藏，Docker 容器状态与全部磁盘挂载点列表、暂停/恢复与手动刷新正常；
     5. 多工作区标签切换不断线，关闭标签后释放对应连接。
 
-## macOS 打包发布
+## macOS 打包与安装
 
-1. 打包前依次通过 `npm run typecheck`、`npm run build`、`cargo test`、`cargo clippy --all-targets -- -D warnings`。
-2. 在项目根目录执行 `npm run tauri build`，默认仅生成 `.app`（位于 `src-tauri/target/release/bundle/macos/gulei-ops.app`），不触发 `.dmg` 的 Finder 挂载排版窗口；如需对外分发镜像再执行 `npm run tauri build -- --bundles dmg`。
-3. 确认应用图标（`src-tauri/icons/`）、内置字体（`src/assets/fonts/`）与 `src-tauri/Info.plist` 中的 `NSLocalNetworkUsageDescription` 已随打包生效。
-4. 使用 `rm -rf /Applications/gulei-ops.app && ditto src-tauri/target/release/bundle/macos/gulei-ops.app /Applications/gulei-ops.app` 覆盖安装到本机 `/Applications/` 目录。
-5. 使用本机登录钥匙串中已信任的固定自签名证书对整个 `.app` 重新签名，绑定 `Info.plist` 与稳定的 Bundle ID 身份（避免每次重打包后 macOS 撤销同网段局域网 SSH 所需的本地网络权限）：
-    ```bash
-    codesign --force --deep --sign "gulei-ops Local Code Sign" /Applications/gulei-ops.app
-    codesign --verify --deep --strict --verbose=2 /Applications/gulei-ops.app
-    ```
-    若更换新开发机尚未创建该证书，可先通过 `security find-identity -v -p codesigning` 核对；不存在时使用 `/usr/bin/openssl` 生成 `CN=gulei-ops Local Code Sign`（带 `codeSigning` 扩展）的自签名证书，经 `security import` 导入登录钥匙串并以 `security add-trusted-cert -r trustRoot -p codeSign` 设为代码签名信任后再执行签名。
-6. 确认 `/Applications/gulei-ops.app/Contents/MacOS` 与签名状态完好（`codesign -dvvv /Applications/gulei-ops.app` 显示 `Identifier=com.gulei.ops` 且 `Info.plist` 已绑定）后，删除临时产物目录 `src-tauri/target/release/bundle/`（保留 `target/release/` 编译缓存），避免 Spotlight、LaunchServices 与清理工具重复扫描。
+打包前依次通过[项目规则](../../../AGENTS.md#build-test-and-packaging-commands)中的前端两项和后端两项检查。
+本机打包与安装遵循全局 `gulei-macos-app` Skill。
+
+- 产物为 `src-tauri/target/release/bundle/macos/gulei-ops.app`，Bundle ID 为 `com.gulei.ops`。
+- 本机安装版使用登录钥匙串中已信任的固定签名身份 `gulei-ops Local Code Sign`，并确认签名绑定 `Info.plist`，保持本地网络权限稳定。
+- 核对应用图标、内置字体 `GuleiNerdMono` 和 `Info.plist` 中的 `NSLocalNetworkUsageDescription`。

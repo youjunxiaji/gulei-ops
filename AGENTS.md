@@ -26,14 +26,13 @@ npm run typecheck
 npm run build
 ```
 
-桌面联调与打包（在项目根目录执行）：
+桌面端在项目根目录按任务选择命令。
 
 ```bash
-npm run tauri dev
-npm run tauri build
+npm run tauri dev                    # 开发联调
+npm run tauri build                  # 构建本机应用
+npm run tauri build -- --bundles dmg # 按需构建分发镜像
 ```
-
-本机打包安装时，`npm run tauri build` 默认仅生成 `.app`（不构建 `.dmg` 以免弹出 Finder 挂载窗口）；完成后覆盖安装到 `/Applications/gulei-ops.app`，使用本机固定自签名证书 `gulei-ops Local Code Sign` 对整个 bundle 重新签名以保持 macOS 本地网络权限稳定，最后删除 `src-tauri/target/release/bundle/` 临时产物，完整步骤见 [gulei-ops-verify](.agents/skills/gulei-ops-verify/SKILL.md)。
 
 ## Skills and Reference Routing
 
@@ -52,7 +51,8 @@ npm run tauri build
 |---|---|
 | 理解、排查或修改 SSH 连接、终端 PTY、实时监控、工作区存储或 IPC 契约 | [gulei-ops-ref](.agents/skills/gulei-ops-ref/SKILL.md)：查对应模块参考，再核对源码 |
 | 实现、修改或审查 Vue 桌面界面、分屏、终端外观、监控卡片或弹窗 | [gulei-ops-ui-style](.agents/skills/gulei-ops-ui-style/SKILL.md)：按桌面工作台标准与基准文件实现 |
-| 编写测试、执行全套校验、真机联调验收或打包 macOS 安装包 | [gulei-ops-verify](.agents/skills/gulei-ops-verify/SKILL.md)：按场景选择验证与打包流程 |
+| 编写测试、执行全套校验或真机联调验收 | [gulei-ops-verify](.agents/skills/gulei-ops-verify/SKILL.md) |
+| 本机打包或安装 | 全局 `gulei-macos-app` Skill 与 [gulei-ops-verify 的项目要求](.agents/skills/gulei-ops-verify/SKILL.md#macos-打包与安装) |
 
 ## Project Boundaries and Security
 
