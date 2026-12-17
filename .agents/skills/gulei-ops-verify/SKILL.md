@@ -41,6 +41,8 @@ description: "在 gulei-ops 中编写或运行 Rust 单元测试、前端类型�
 打包前依次通过[项目规则](../../../AGENTS.md#build-test-and-packaging-commands)中的前端两项和后端两项检查。
 本机打包与安装遵循全局 `gulei-macos-app` Skill。
 
+- `package.json`、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml` 及对应锁文件中的应用版本固定为占位值 `0.0.0`，发版时不改写。
+- 统一通过 `npm run tauri:build`（即 `scripts/run-tauri-build.mjs`）执行打包，版本号按 `--version X.Y.Z` → 环境变量 `GULEI_OPS_VERSION` → 当前 `HEAD` 精确匹配的 `vX.Y.Z` Git Tag 顺序解析，必须为非零语义化版本，并通过临时 `--config` JSON 文件覆盖 `version`。
 - 产物为 `src-tauri/target/release/bundle/macos/gulei-ops.app`，Bundle ID 为 `com.gulei.ops`。
 - 本机安装版使用登录钥匙串中已信任的固定签名身份 `gulei-ops Local Code Sign`，并确认签名绑定 `Info.plist`，保持本地网络权限稳定。
 - 核对应用图标、内置字体 `GuleiNerdMono` 和 `Info.plist` 中的 `NSLocalNetworkUsageDescription`。

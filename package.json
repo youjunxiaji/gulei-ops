@@ -1,14 +1,15 @@
 {
     "name": "gulei-ops",
     "private": true,
-    "version": "0.1.0",
+    "version": "0.0.0",
     "type": "module",
     "scripts": {
         "dev": "vite",
         "build": "vue-tsc --noEmit && vite build",
         "typecheck": "vue-tsc --noEmit",
         "preview": "vite preview",
-        "tauri": "tauri"
+        "tauri": "tauri",
+        "tauri:build": "node scripts/run-tauri-build.mjs"
     },
     "dependencies": {
         "@lucide/vue": "^1.75.0",

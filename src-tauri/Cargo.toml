@@ -1,6 +1,6 @@
 [package]
 name = "gulei-ops"
-version = "0.1.0"
+version = "0.0.0"
 description = "轻量级 macOS 原生运维工作区客户端"
 authors = ["gulei"]
 edition = "2021"

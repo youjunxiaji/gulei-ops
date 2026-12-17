@@ -29,9 +29,9 @@ npm run build
 桌面端在项目根目录按任务选择命令。
 
 ```bash
-npm run tauri dev                    # 开发联调
-npm run tauri build                  # 构建本机应用
-npm run tauri build -- --bundles dmg # 按需构建分发镜像
+npm run tauri dev                                         # 开发联调
+npm run tauri:build -- --version X.Y.Z                    # 构建本机应用（动态注入版本）
+npm run tauri:build -- --version X.Y.Z --bundles dmg      # 按需构建分发镜像
 ```
 
 ## Skills and Reference Routing
