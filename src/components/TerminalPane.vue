@@ -51,8 +51,10 @@ const RESIZE_DEBOUNCE_MS = 75;
 const DEFAULT_COLS = 80;
 const DEFAULT_ROWS = 24;
 const FONT_LOAD_TIMEOUT_MS = 1000;
+const TERMINAL_FONT_SIZE = 14;
+const TERMINAL_LINE_HEIGHT = 1.1;
 const TERMINAL_FONT_FAMILY =
-    "'GuleiNerdMono', 'Hack Nerd Font Mono', 'MesloLGS NF', 'JetBrainsMono Nerd Font Mono', 'SF Mono', Menlo, 'PingFang SC', 'Hiragino Sans GB', monospace";
+    "'GuleiNerdMono', 'JetBrainsMono Nerd Font Mono', 'JetBrainsMono Nerd Font', 'SF Mono', Menlo, 'PingFang SC', 'Hiragino Sans GB', monospace";
 
 const stageRef = ref<HTMLElement | null>(null);
 const passphraseInputRef = ref<HTMLInputElement | null>(null);
@@ -112,10 +114,6 @@ const statusDotClass = computed<string>(() => {
 
 const showReconnectBanner = computed<boolean>(
     () => status.value === ConnectionStatus.Error || status.value === ConnectionStatus.Disconnected,
-);
-
-const shouldCursorBlink = computed<boolean>(
-    () => props.isWorkspaceVisible && props.isFocused && windowStateStore.isActive.value,
 );
 
 const isTerminalRenderActive = computed<boolean>(
@@ -392,11 +390,12 @@ const initTerminal = (): void => {
     }
 
     const term = new XTerm({
-        cursorBlink: shouldCursorBlink.value,
-        cursorStyle: 'bar',
+        cursorBlink: false,
+        cursorStyle: 'block',
+        cursorInactiveStyle: 'outline',
         fontFamily: TERMINAL_FONT_FAMILY,
-        fontSize: 13,
-        lineHeight: 1.35,
+        fontSize: TERMINAL_FONT_SIZE,
+        lineHeight: TERMINAL_LINE_HEIGHT,
         scrollback: 5000,
         macOptionIsMeta: true,
         allowProposedApi: true,
@@ -495,13 +494,6 @@ watch(
     },
 );
 
-// 仅在终端面板可见、处于聚焦状态且主窗口活跃时启用光标闪烁，避免后台唤醒 GPU 重绘
-watch(shouldCursorBlink, (enabled: boolean) => {
-    if (terminal && terminal.options.cursorBlink !== enabled) {
-        terminal.options.cursorBlink = enabled;
-    }
-});
-
 watch(isTerminalRenderActive, (active: boolean) => {
     if (!active || !pendingThemeRefresh) {
         return;
@@ -599,8 +591,8 @@ const ensureTerminalFontsLoaded = async (): Promise<void> => {
         return;
     }
     const loadTasks = Promise.all([
-        document.fonts.load("400 13px 'GuleiNerdMono'"),
-        document.fonts.load("700 13px 'GuleiNerdMono'"),
+        document.fonts.load(`400 ${TERMINAL_FONT_SIZE}px 'GuleiNerdMono'`),
+        document.fonts.load(`700 ${TERMINAL_FONT_SIZE}px 'GuleiNerdMono'`),
     ]);
     const timeoutTask = new Promise<void>((resolve) => {
         setTimeout(resolve, FONT_LOAD_TIMEOUT_MS);

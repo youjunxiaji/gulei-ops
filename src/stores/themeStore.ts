@@ -126,7 +126,7 @@ const init = (): void => {
 
 const FONT_SANS = "-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC', sans-serif";
 const FONT_MONO =
-    "'GuleiNerdMono', 'Hack Nerd Font Mono', 'JetBrains Mono', 'SF Mono', Menlo, 'PingFang SC', monospace";
+    "'GuleiNerdMono', 'JetBrainsMono Nerd Font Mono', 'JetBrains Mono', 'SF Mono', Menlo, 'PingFang SC', monospace";
 
 const NAIVE_THEME_OVERRIDES: Record<AppTheme, GlobalThemeOverrides> = {
     [AppTheme.Dark]: {

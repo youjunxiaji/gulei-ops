@@ -29,10 +29,10 @@
 - 多工作区标签使用 `v-for` + `v-show` 保活，切换标签后通过 `watch(isWorkspaceVisible)` 在下一动画帧重新 `fit()` 并同步 PTY 尺寸。
 - `SplitWorkspace.vue` 使用归一化百分比布局，相邻面板间放 `5px` 拖拽分隔条（单面板最小宽度 `16%`），拖拽结束后防抖调用 `updatePanelRatios`；单面板最大化时用 `v-show` 隐藏同级面板而非卸载。
 - `TerminalPane.vue` 规范：
-    - 字体使用内嵌 `GuleiNerdMono`（`src/styles/fonts.css`，打包 `HackNerdFontMono-Regular.ttf` / `Bold.ttf`）并回退 `PingFang SC`，初始化 `XTerm` 前必须先 `await ensureTerminalFontsLoaded()`；
+    - 字体使用内嵌 `GuleiNerdMono`（`src/styles/fonts.css`，打包 `JetBrainsMonoNerdFontMono-Regular.ttf` / `Bold.ttf`）并回退 `PingFang SC`，初始化 `XTerm` 前必须先 `await ensureTerminalFontsLoaded()`；
     - 仅在面板可见时挂载 `WebglAddon` 并监听 `onContextLoss` 安全降级回默认渲染器；工作区标签切走隐藏或同级面板最大化遮挡时自动 `dispose()` 并显式回收 WebGL2 上下文与画布缓冲，切回可见时重新挂载；
     - 监听 `themeStore.theme` 变化，实时更新 `terminal.options.theme` 并调用 `clearTextureAtlas()` 与 `refresh()` 重绘（隐藏工作区或后台窗口回到前台可见时补刷）；
-    - 仅在终端面板可见、处于聚焦状态且主窗口活跃（`windowStateStore.isActive`）时开启 `cursorBlink`，失焦或切换标签隐藏时自动关闭光标闪烁；
+    - 终端采用 14px 字号、1.1 行高与不闪烁的块状光标（聚焦实心块、失焦空心框）；
     - 快捷键：`Cmd+C` 有选区复制、无选区透传，`Cmd+V` 返回 `false` 交给 WKWebView 原生粘贴事件避免重复粘贴，`Cmd+K` 清屏；
     - 连接失败或断线时在面板内展示紧凑重连条，需密钥密码时展示内联解锁表单并同步解锁同主机其他面板。
 

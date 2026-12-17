@@ -56,7 +56,7 @@
     --dot-idle: rgba(148, 163, 184, 0.25);
 
     --font-sans: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC', sans-serif;
-    --font-mono: 'GuleiNerdMono', 'Hack Nerd Font Mono', 'JetBrains Mono', 'SF Mono', Menlo, 'PingFang SC', monospace;
+    --font-mono: 'GuleiNerdMono', 'JetBrainsMono Nerd Font Mono', 'JetBrains Mono', 'SF Mono', Menlo, 'PingFang SC', monospace;
 
     --topbar-height: 40px;
     --sidebar-width: 236px;
