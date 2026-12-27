@@ -1,0 +1,202 @@
+name: Release macOS
+
+on:
+    push:
+        tags:
+            - 'v[0-9]+.[0-9]+.[0-9]+'
+    workflow_dispatch:
+        inputs:
+            version:
+                description: 手动演练构建版本号（格式 X.Y.Z，仅上传构建产物，不创建 Release）
+                required: true
+                type: string
+
+permissions:
+    contents: read
+
+jobs:
+    verify:
+        name: 版本校验与全量测试
+        runs-on: macos-15
+        outputs:
+            version: ${{ steps.resolve_version.outputs.version }}
+        steps:
+            - name: 检出源码
+              uses: actions/checkout@v7
+
+            - name: 解析并校验构建版本号
+              id: resolve_version
+              shell: bash
+              env:
+                  EVENT_NAME: ${{ github.event_name }}
+                  REF_NAME: ${{ github.ref_name }}
+                  INPUT_VERSION: ${{ inputs.version }}
+              run: |
+                  set -euo pipefail
+                  if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+                      raw_version="$INPUT_VERSION"
+                  else
+                      raw_version="$REF_NAME"
+                  fi
+                  version="${raw_version#v}"
+                  if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || [ "$version" = "0.0.0" ]; then
+                      echo "无效的版本号：$raw_version（要求非零 X.Y.Z 语义化版本）" >&2
+                      exit 1
+                  fi
+                  echo "version=$version" >> "$GITHUB_OUTPUT"
+                  echo "已解析发布版本：v$version"
+
+            - name: 安装 Node.js
+              uses: actions/setup-node@v7
+              with:
+                  node-version: 24
+                  cache: npm
+
+            - name: 安装 Rust 工具链
+              uses: dtolnay/rust-toolchain@stable
+              with:
+                  components: clippy
+
+            - name: 缓存 Rust 构建产物
+              uses: Swatinem/rust-cache@v2
+              with:
+                  workspaces: ./src-tauri -> target
+
+            - name: 安装前端依赖
+              run: npm ci
+
+            - name: 前端类型检查与构建
+              run: |
+                  npm run typecheck
+                  npm run build
+
+            - name: Rust Clippy 与单元测试
+              working-directory: src-tauri
+              run: |
+                  cargo clippy --locked --all-targets -- -D warnings
+                  cargo test --locked
+
+    build:
+        name: 构建 macOS (${{ matrix.arch }})
+        needs: verify
+        strategy:
+            fail-fast: false
+            matrix:
+                include:
+                    - runner: macos-15
+                      target: aarch64-apple-darwin
+                      arch: arm64
+                    - runner: macos-15-intel
+                      target: x86_64-apple-darwin
+                      arch: x64
+        runs-on: ${{ matrix.runner }}
+        steps:
+            - name: 检出源码
+              uses: actions/checkout@v7
+
+            - name: 安装 Node.js
+              uses: actions/setup-node@v7
+              with:
+                  node-version: 24
+                  cache: npm
+
+            - name: 安装 Rust 工具链与目标架构
+              uses: dtolnay/rust-toolchain@stable
+              with:
+                  targets: ${{ matrix.target }}
+
+            - name: 缓存 Rust 构建产物
+              uses: Swatinem/rust-cache@v2
+              with:
+                  workspaces: ./src-tauri -> target
+                  key: release-${{ matrix.target }}
+
+            - name: 安装前端依赖
+              run: npm ci
+
+            - name: 打包 macOS DMG 安装镜像
+              env:
+                  APP_VERSION: ${{ needs.verify.outputs.version }}
+                  TARGET_TRIPLE: ${{ matrix.target }}
+              run: npm run tauri:build -- --version "$APP_VERSION" --target "$TARGET_TRIPLE" --bundles dmg
+
+            - name: 核验 DMG 产物与校验值
+              shell: bash
+              env:
+                  TARGET_TRIPLE: ${{ matrix.target }}
+              run: |
+                  set -euo pipefail
+                  dmg_dir="src-tauri/target/${TARGET_TRIPLE}/release/bundle/dmg"
+                  shopt -s nullglob
+                  dmgs=("${dmg_dir}"/*.dmg)
+                  if [ "${#dmgs[@]}" -ne 1 ]; then
+                      echo "预期在 ${dmg_dir} 生成 1 个 DMG 文件，实际找到 ${#dmgs[@]} 个" >&2
+                      ls -la "${dmg_dir}" || true
+                      exit 1
+                  fi
+                  ls -lh "${dmgs[0]}"
+                  shasum -a 256 "${dmgs[0]}"
+
+            - name: 上传 DMG 构建产物
+              uses: actions/upload-artifact@v7
+              with:
+                  name: gulei-ops-macos-${{ matrix.arch }}
+                  path: src-tauri/target/${{ matrix.target }}/release/bundle/dmg/*.dmg
+                  if-no-files-found: error
+
+    release:
+        name: 发布 GitHub Release
+        needs:
+            - verify
+            - build
+        if: startsWith(github.ref, 'refs/tags/v')
+        runs-on: ubuntu-latest
+        permissions:
+            contents: write
+        steps:
+            - name: 下载全部架构 DMG 产物
+              uses: actions/download-artifact@v8
+              with:
+                  pattern: gulei-ops-macos-*
+                  path: release-assets
+                  merge-multiple: true
+
+            - name: 生成 SHA-256 校验清单与发布说明
+              shell: bash
+              env:
+                  APP_VERSION: ${{ needs.verify.outputs.version }}
+              run: |
+                  set -euo pipefail
+                  (
+                      cd release-assets
+                      sha256sum *.dmg > SHA256SUMS.txt
+                      cat SHA256SUMS.txt
+                  )
+                  cat <<EOF > release-body.md
+                  ## 安装包选择
+
+                  - **Apple 芯片（M1 / M2 / M3 / M4）**：下载 \`gulei-ops_${APP_VERSION}_aarch64.dmg\`
+                  - **Intel 芯片**：下载 \`gulei-ops_${APP_VERSION}_x64.dmg\`
+
+                  ## 首次打开说明
+
+                  当前安装包采用默认 ad-hoc 签名，未经过 Apple 开发者公证。
+                  将应用拖入「应用程序」后，若 macOS 提示“已损坏”或“无法验证开发者”，请在终端执行以下命令解除系统隔离属性后再打开：
+
+                  \`\`\`bash
+                  xattr -cr /Applications/gulei-ops.app
+                  \`\`\`
+
+                  可使用附件中的 \`SHA256SUMS.txt\` 核对安装包完整性。
+                  EOF
+
+            - name: 创建或更新 GitHub Release
+              uses: softprops/action-gh-release@v3
+              with:
+                  name: gulei-ops v${{ needs.verify.outputs.version }}
+                  body_path: release-body.md
+                  generate_release_notes: true
+                  fail_on_unmatched_files: true
+                  files: |
+                      release-assets/*.dmg
+                      release-assets/SHA256SUMS.txt

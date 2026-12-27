@@ -324,7 +324,7 @@ mod tests {
         "#;
 
         let home = Path::new("/Users/tester");
-        let hosts = parse_ssh_config(sample, home, "gulei");
+        let hosts = parse_ssh_config(sample, home, "tester");
 
         assert_eq!(hosts.len(), 4);
 
@@ -384,11 +384,11 @@ mod tests {
                 HostName 192.168.1.50
         "#;
 
-        let hosts = parse_ssh_config(sample, Path::new("/Users/gulei"), "gulei");
+        let hosts = parse_ssh_config(sample, Path::new("/Users/tester"), "tester");
         assert_eq!(hosts.len(), 1);
         assert_eq!(hosts[0].alias, "simple-box");
         assert_eq!(hosts[0].hostname, "192.168.1.50");
-        assert_eq!(hosts[0].user, "gulei");
+        assert_eq!(hosts[0].user, "tester");
         assert_eq!(hosts[0].port, 22);
         assert_eq!(hosts[0].identity_file, None);
         assert!(!hosts[0].identities_only);
@@ -409,7 +409,7 @@ mod tests {
                 User ops
         "#;
 
-        let hosts = parse_ssh_config(sample, Path::new("/Users/gulei"), "gulei");
+        let hosts = parse_ssh_config(sample, Path::new("/Users/tester"), "tester");
         assert_eq!(hosts.len(), 1);
         assert_eq!(hosts[0].port, 2200);
         assert_eq!(hosts[0].user, "ops");
@@ -422,11 +422,11 @@ mod tests {
             hostname: "10.0.0.198".to_string(),
             user: "root".to_string(),
             port: 22,
-            identity_file: Some("/Users/gulei/.ssh/id_ed25519".to_string()),
+            identity_file: Some("/Users/tester/.ssh/id_ed25519".to_string()),
             identities_only: true,
         };
         let value = serde_json::to_value(&cfg).expect("序列化 SshHostConfig 失败");
-        assert_eq!(value["identityFile"], "/Users/gulei/.ssh/id_ed25519");
+        assert_eq!(value["identityFile"], "/Users/tester/.ssh/id_ed25519");
         assert_eq!(value["identitiesOnly"], true);
     }
 }

@@ -46,3 +46,19 @@ description: "在 gulei-ops 中编写或运行 Rust 单元测试、前端类型�
 - 产物为 `src-tauri/target/release/bundle/macos/gulei-ops.app`，Bundle ID 为 `com.gulei.ops`。
 - 本机安装版使用登录钥匙串中已信任的固定签名身份 `gulei-ops Local Code Sign`，并确认签名绑定 `Info.plist`，保持本地网络权限稳定。
 - 核对应用图标、内置字体 `GuleiNerdMono` 和 `Info.plist` 中的 `NSLocalNetworkUsageDescription`。
+
+## GitHub Actions 发版与同步至 gulei-home
+
+对外分发采用 GitHub Actions 构建双架构（`aarch64` + `x64`）DMG 发布至 GitHub Release，再由本机经 `gulei-home` CLI 推送到个人下载中心的流程。
+
+1. 推送 `vX.Y.Z` 标签触发 `.github/workflows/release.yml`，等待 `verify`、`build`（`macos-15` 与 `macos-15-intel`）与 `release` 全部通过。
+2. 在临时目录拉取目标版本的双架构 `.dmg` 产物：
+    ```bash
+    gh release download vX.Y.Z -R youjunxiaji/gulei-ops -p '*.dmg' -D /tmp/gulei-ops-vX.Y.Z
+    ```
+3. 首次上架先使用 `gulei-home app create gulei-ops ... --icon src-tauri/icons/icon.png --dry-run` 演练创建，随后按常规发版先演练再推送（`--notes` 中附带未公证 `xattr -cr /Applications/gulei-ops.app` 提示）：
+    ```bash
+    gulei-home push gulei-ops X.Y.Z /tmp/gulei-ops-vX.Y.Z/*.dmg --notes "..." --dry-run
+    gulei-home push gulei-ops X.Y.Z /tmp/gulei-ops-vX.Y.Z/*.dmg --notes "..."
+    ```
+4. 推送完成并确认下载页校验值后清理 `/tmp/gulei-ops-vX.Y.Z`。
